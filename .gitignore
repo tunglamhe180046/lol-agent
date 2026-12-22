@@ -1,0 +1,13 @@
+# Môi trường và file tạm
+.venv/
+__pycache__/
+*.pyc
+
+# Kho dữ liệu và ảnh của Riot: build_db.py tự tải về
+data/
+
+# Riêng tư: nhật ký và ảnh chụp màn hình trên máy người dùng
+logs/
+captures/
+.claude/
+.env

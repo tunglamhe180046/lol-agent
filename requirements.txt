@@ -1,0 +1,8 @@
+mss>=10.2
+Pillow
+numpy
+opencv-python
+rapidocr
+onnxruntime
+rapidfuzz
+mcp>=1.2,<2

@@ -1,0 +1,47 @@
+# LoL Agent
+
+App Windows hỗ trợ người chơi ARAM Hỗn Loạn và TFT (Đấu Trường Chân Lý). Chạy hoàn toàn trên máy, dùng luật tự viết, không gọi AI bên ngoài và không đọc bộ nhớ game.
+
+## Tính năng
+
+**ARAM Hỗn Loạn**
+- Tự nhận tướng, đọc bảng chọn lõi bằng OCR và xếp hạng độ hợp của từng lõi.
+- Gợi ý đồ nên mua, nên bán theo đội địch, lấy từ Live Client Data API chính thức của game.
+
+**TFT (mùa 19)**
+- 5 hướng đội hình lập trước trận, độ dễ tính từ tỉ lệ cửa hàng, việc nên làm ở mốc 2-1 đến 5-1.
+- Sổ lõi: bạn ghi lõi đã chọn, app nhắc cách tận dụng.
+- Sau trận: đưa ảnh chụp bàn cờ vào để xem lại lối chơi.
+
+App không đọc bàn cờ TFT trong trận và không theo dõi đối thủ trong trận, theo [quy định TFT của Riot](https://support-developer.riotgames.com/hc/en-us/articles/22698732381587-Teamfight-Tactics). Điểm số là độ hợp, không phải tỉ lệ thắng.
+
+## Cài và chạy
+
+Cần Windows và Python 3.13. Nhấp đúp `xem-man-hinh.bat`: lần đầu nó tự cài thư viện và tải kho dữ liệu, sau đó mở app. Hoặc chạy tay:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe build_db.py
+.venv\Scripts\python.exe viewer.py
+```
+
+Chọn ARAM hoặc TFT, rồi bấm công tắc để bật. Sau mỗi bản cập nhật của game, chạy lại `build_db.py`. Sang mùa TFT mới, phải sửa thêm `tft_set.py`.
+
+## Kiểm tra
+
+```powershell
+.venv\Scripts\python.exe test_advisor.py
+.venv\Scripts\python.exe test_tft.py
+.venv\Scripts\python.exe test_review.py
+.venv\Scripts\python.exe test_vision.py text --screens 8
+```
+
+Các bài thử dùng màn hình và game giả lập. Phần TFT chưa được thử với ảnh từ trận thật.
+
+## Nguồn dữ liệu
+
+- [Data Dragon](https://developer.riotgames.com/docs/lol) và [CommunityDragon](https://www.communitydragon.org/): tướng, trang bị, lõi, ảnh. Repo không chứa các file này.
+- [NoxuTFT](https://noxutft.com/tft-shop-odds) và [Blitz](https://blitz.gg/tft/articles/tft-set-19-champions-traits-unlocks): tộc hệ và tỉ lệ cửa hàng mùa 19.
+
+LoL Agent isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
