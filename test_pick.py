@@ -1,5 +1,6 @@
 """Kiểm tra phần chọn tướng cho người mới, trên phòng chọn GIẢ LẬP (chưa phải client thật)."""
 import random
+import re
 import sys
 import time
 
@@ -8,6 +9,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 import advisor as adv
+import basics
 import champion_pick as P
 import vision
 
@@ -106,6 +108,26 @@ def test_suggest(guide):
     best, note = guide.suggest(["Vayne", "Yasuo", "Azir"])
     check(len(best) == 1 and "đổi" in note, "toàn tướng khó thì nói thật và nhắc đổi")
     check(guide.suggest([]) == ([], ""), "phòng trống")
+    # Tướng dễ bấm nhưng ít sát thương, không đỡ được đòn.
+    names = lambda found: [c["id"] for c in found[0]]
+    pool = ["Soraka", "Janna", "Vex", "Zed"]
+    check(names(guide.suggest(pool)) == ["Vex", "Soraka", "Janna"], f"tướng dựa vào đội đứng sau: {names(guide.suggest(pool))}")
+    check(names(guide.suggest(["Soraka", "Ahri", "Zed"])) == ["Ahri", "Soraka"], "tướng vừa sức tự lo được đứng trước")
+    check(names(guide.suggest(["Soraka", "Zed"])) == ["Soraka"], "không có ai khác thì vẫn gợi ý, không đưa tướng khó")
+    full = ["Malphite", "Jinx", "Lux", "Darius"]
+    check(guide.covered(full) and names(guide.suggest(["Soraka", "Ahri"], full)) == ["Soraka"], "đội đủ người thì tướng hỗ trợ dễ là hợp")
+    check(not guide.covered(["Soraka", "Lux", "Jinx"]) and not guide.covered(full[:3]), "đội chưa đủ, hoặc chưa thấy đủ đội")
+
+
+def test_basics(a, guide):
+    check(set(basics.PLAYS) == set(a.champions), "mỗi tướng một cách chơi")
+    check(set(basics.HELPERS) <= set(a.champions), "id tướng dựa vào đội")
+    for i, (kind, steps, tip) in basics.PLAYS.items():
+        check(kind in basics.KINDS, f"{i}: kiểu chơi lạ {kind}")
+        check(2 <= len(steps.split()) <= 7, f"{i}: thứ tự bấm quá ngắn hoặc quá dài")
+        check(all(re.fullmatch("A|[QWER][1-3]?", s) for s in steps.split()), f"{i}: bước lạ {steps}")
+        check((tip is None) == (i in P.TIPS), f"{i}: cần đúng một lời dặn")
+        check(guide.cards[i]["tip"], f"{i}: thẻ chưa có lời dặn")
 
 
 def test_reading(a):
@@ -211,6 +233,7 @@ if __name__ == "__main__":
     champion_guide = P.ChampionGuide(advisor.champions, advisor.profile)
     test_rating(advisor, champion_guide)
     test_suggest(champion_guide)
+    test_basics(advisor, champion_guide)
     test_team(champion_guide)
     parts = {"hàng": lambda: test_reading(advisor), "phòng": lambda: test_lobby(advisor, vision.TextReader("aram")),
              "luồng": lambda: test_flow(advisor)}

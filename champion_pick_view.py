@@ -25,13 +25,16 @@ class PickScreen:
 
     def receive(self, seen):
         """App vừa đọc được phòng chọn."""
-        self.seen = seen
+        before, self.seen = self.mine(), seen
         if self.me and self.me not in self.team():
             self.me = None  # đã đổi tướng, để app nhận lại
+        if self.mine() != before:
+            self.app.guide.preview = None  # cầm tướng khác thì hướng dẫn theo tướng mới
         self.show()
 
     def clear(self):
         self.reset()
+        self.app.guide.preview = None
         self.show()
 
     # ---- Ai đang cầm gì ----
@@ -82,6 +85,12 @@ class PickScreen:
         self.app.pick()
         self.app.tabs.select(self.app.main_tab)
 
+    def teach(self, champion_id):
+        """Mở tab Hướng dẫn chơi cho tướng này, không đổi tướng đang chọn của app."""
+        self.app.guide.preview = champion_id
+        self.app.guide.show()
+        self.app.tabs.select(self.app.guide_tab)
+
     def color(self, card):
         return self.app.level_color[LEVELS[card["level"]]]
 
@@ -89,6 +98,7 @@ class PickScreen:
 
     def show(self):
         app, colors = self.app, self.app.colors
+        app.guide.show()
         for child in self.tab.winfo_children():
             child.destroy()
         self.draw_lobby()
@@ -123,7 +133,7 @@ class PickScreen:
             return
         fits, lacking = self.guide.for_team(options, self.others())
         self.draw_team(box, team, mine, lacking)
-        easy, note = self.guide.suggest(options)
+        easy, note = self.guide.suggest(options, self.others())
         if not options:
             return
         columns = tk.Frame(box, bg=colors["card"])
@@ -135,11 +145,12 @@ class PickScreen:
         left, right = (tk.Frame(columns, bg=colors["card"]) for _ in range(2))
         left.grid(row=0, column=0, sticky="new")
         right.grid(row=0, column=1, sticky="new", padx=(12, 0))
-        app.label(left, "1. Dễ chơi", 12, "#5aa9f0", bold=True, anchor="w").pack(fill="x")
+        app.label(left, "1. Hợp người mới", 12, "#5aa9f0", bold=True, anchor="w").pack(fill="x")
         for card in easy:
-            why = "vừa dễ vừa hợp đội" if card["id"] in both else (card["good"] or card["bad"] or [""])[0]
+            why = ("vừa dễ vừa hợp đội" if card["id"] in both else "dễ bấm nhưng phải dựa vào đồng đội" if card["helper"]
+                   else (card["good"] or card["bad"] or [""])[0])
             self.draw_pick(left, card, why, card["id"] in both)
-        if easy[0]["level"] != "Dễ":
+        if easy[0]["level"] != "Dễ" or any(c["helper"] for c in easy):
             app.wrapped(left, note, 10, app.level_color["Tạm"])
         app.label(right, "2. Đội đang cần, kể cả khó", 12, "#5aa9f0", bold=True, anchor="w").pack(fill="x")
         for card in fits:
@@ -248,7 +259,8 @@ class PickScreen:
                 words = tk.Frame(line, bg=shade, padx=5)
                 words.pack(side="left", fill="x", expand=True)
                 app.label(words, card["name"], 10, bold=on, anchor="w", pady=0).pack(fill="x")
-                app.label(words, card["level"], 9, self.color(card), anchor="w", pady=0).pack(fill="x")
+                app.label(words, card["level"] + (", dựa vào đội" if card["helper"] else ""), 9, self.color(card),
+                          anchor="w", pady=0).pack(fill="x")
                 app.tft.clickable(line, lambda i=card["id"]: self.choose(i))
             if role in ROLE_NOTES:
                 app.wrapped(cell, ROLE_NOTES[role], 9, colors["muted"])
@@ -263,12 +275,25 @@ class PickScreen:
             card = self.guide.cards[self.chosen]
             top = tk.Frame(box, bg=colors["card"])
             top.pack(fill="x")
-            tk.Label(top, image=app.icon(card["icon"], 56), bg=colors["card"]).pack(side="left")
+            tk.Label(top, image=app.icon(card["icon"], 44), bg=colors["card"]).pack(side="left")
             words = tk.Frame(top, bg=colors["card"], padx=10)
             words.pack(side="left", fill="x", expand=True)
             app.label(words, card["name"], 16, bold=True, anchor="w", pady=0).pack(fill="x")
-            app.label(words, f"{pick.ROLES[card['role']]}, {card['level'].lower()}", 11, self.color(card), bold=True,
+            app.label(words, f"{pick.ROLES[card['role']]}, {card['level'].lower()}" + (", dựa vào đội" if card["helper"] else ""), 11, self.color(card), bold=True,
                       anchor="w", pady=0).pack(fill="x")
+            if self.chosen in self.options() + self.team():
+                drop = app.label(box, "Không có trong phòng, bỏ ra", 9, colors["muted"])
+                drop.pack(side="bottom")
+                app.tft.clickable(drop, lambda: self.remove(card["id"]))
+            buttons = tk.Frame(box, bg=colors["card"])
+            buttons.pack(side="bottom", fill="x", pady=(6, 0))  # đặt trước để không bị đẩy ra ngoài
+            for text, command in (("Hướng dẫn", lambda: self.teach(card["id"])), ("Đồ và lõi", lambda: self.use(card["id"]))):
+                tk.Button(buttons, text=text, command=command, relief="flat", cursor="hand2",
+                          font=(app.font, 11, "bold"), bg="#2b6cb0", fg="white", activebackground="#2b6cb0",
+                          activeforeground="white", pady=4).pack(side="left", fill="x", expand=True, padx=1)
+            if card["play"]:
+                app.wrapped(box, card["play"]["kind"], 11, "#5aa9f0", bold=True)
+                app.guide.draw_steps(box, self.chosen, card["play"], 24)
             if card["shift"]:
                 app.wrapped(box, card["shift"], 11, app.level_color["Tạm"], bold=True)
             for text in card["bad"]:
@@ -278,15 +303,7 @@ class PickScreen:
             if not card["good"] and not card["bad"]:
                 app.wrapped(box, "Mức trung bình, không có điểm nào quá khó hay quá dễ.", 11, colors["muted"])
             if card["tip"]:
-                app.heading(box, "Cách chơi")
                 app.wrapped(box, card["tip"], 11)
-            tk.Button(box, text="Xem đồ và lõi", command=lambda: self.use(card["id"]), relief="flat", cursor="hand2",
-                      font=(app.font, 11, "bold"), bg="#2b6cb0", fg="white", activebackground="#2b6cb0",
-                      activeforeground="white", pady=4).pack(fill="x", pady=(10, 4))
-            if self.chosen in self.options() + self.team():
-                drop = app.label(box, "Không có trong phòng, bỏ ra", 9, colors["muted"])
-                drop.pack()
-                app.tft.clickable(drop, lambda: self.remove(card["id"]))
         note = "Dễ là dễ chơi, không phải mạnh hơn." + (
             "" if self.guide.complete else " Kho dữ liệu cũ, chạy lại build_db.py để chấm chính xác hơn.")
         app.label(box, note, 9, colors["muted"], wraplength=240, justify="left").pack(side="bottom", anchor="w")

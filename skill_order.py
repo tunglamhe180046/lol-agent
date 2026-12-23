@@ -132,8 +132,9 @@ def direction(style, tags):
                          bool({"Health", "Armor", "SpellBlock"} & set(t)) for t in tags)}
     best = max(count, key=count.get)
     usual = STYLE_BUILD.get(style, "ad")
-    if usual == "support" and best == "ap":
-        return usual    # đồ hỗ trợ cũng có sức mạnh phép
+    if usual == "support" and best == "ap":  # đồ hỗ trợ cũng có sức mạnh phép, nhưng luôn kèm hồi năng lượng
+        damage = sum("SpellDamage" in t and "ManaRegen" not in t for t in tags)
+        return "ap" if damage >= 2 and damage > len(tags) / 2 else usual
     return best if count[best] >= 2 and count[best] > len(tags) / 2 else usual
 
 

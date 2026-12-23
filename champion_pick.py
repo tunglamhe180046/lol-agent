@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 from rapidfuzz import fuzz, process
 
+import basics
 import vision
 from aram_ease import AFTER, EASIER, HARDER
 
@@ -20,6 +21,7 @@ ROLES = {"marksman": "Xạ thủ", "mage": "Pháp sư", "assassin": "Sát thủ"
          "tank": "Đỡ đòn", "support": "Hỗ trợ"}
 EASY, MEDIUM = 62, 42
 SUGGESTED = 3
+FAIR = 50      # tướng "vừa" từ mức này thì đáng chọn hơn tướng dễ mà phải dựa vào đội
 
 # Thứ đội cần: (mức quan trọng, câu nói khi đội thiếu, câu nói khi tướng này bù được)
 NEEDS = {
@@ -68,7 +70,7 @@ TIPS = dict(
     Nasus="Dùng Q kết liễu lính để mạnh dần. W làm chậm nặng một xạ thủ địch.",
     Renekton="Đánh cho đầy nộ rồi dùng W để choáng lâu hơn. R cho thêm máu khi giao tranh.",
     Olaf="Càng ít máu đánh càng nhanh. R giúp không bị khống chế khi lao vào.",
-    Diana="Trúng Q rồi mới lao R vào nhóm địch đông. Chờ đồng đội vào trước.",
+    Diana="Trúng Q rồi mới lao E vào người đó, W cho lá chắn. R kéo mọi địch xung quanh lại, nên chờ đồng đội cùng vào.",
     Vi="Giữ Q để lao vào, R khóa một người. Chọn xạ thủ hoặc pháp sư địch.",
     Malphite="Chờ địch tụm lại rồi R lao vào hất tung cả nhóm. Chỉ cần đúng một chiêu này là đã có ích.",
     Amumu="Ném Q để bay vào, rồi R giữ chân cả nhóm. Đi cùng đồng đội, đừng vào một mình.",
@@ -91,7 +93,7 @@ TIPS = dict(
     Karma="Q ném vào đám đông, E che và tăng tốc đồng đội. R làm chiêu kế tiếp mạnh hơn.",
     Yuumi="Bám lên một đồng đội khỏe rồi hồi máu. Nhớ đổi người khi họ sắp chết.",
     Nocturne="E gây sợ, Q để đuổi theo. R bay tới xạ thủ địch khi giao tranh đã bắt đầu.",
-    Naafiri="Bầy chó đánh phụ cho bạn. Chờ địch mất máu rồi mới W lao vào.")
+    Naafiri="Ném Q hai lần, lần sau đau hơn vì địch đang chảy máu. Chờ địch mất máu rồi mới R lao vào, W để né chiêu.")
 
 # Tướng trông dễ hoặc rất nổi tiếng nhưng người mới thường khổ.
 TRAPS = dict(
@@ -172,28 +174,46 @@ class ChampionGuide:
         if name in TRAPS:  # đã có lời giải thích riêng thì bỏ các lý do chung chung
             ease = min(ease, EASY - 1)
             bad = [TRAPS[name]]
+        if name in basics.HELPERS:
+            bad.insert(0, basics.HELPERS[name])
+        play = basics.play(name, TIPS)
         rift = {1: "Dễ", 2: "Vừa", 3: "Khó"}[riot]
         order = ("Khó", "Vừa", "Dễ")
         change = order.index(level(ease)) - order.index(rift)
         shift = f"Đánh thường là {rift.lower()}, còn ở ARAM là {level(ease).lower()}" if change else ""
         return {"id": name, "name": champion["name"], "icon": champion["icon"], "role": role, "ease": ease,
-                "level": level(ease), "riot": riot, "good": good, "bad": bad, "tip": TIPS.get(name),
+                "level": level(ease), "riot": riot, "good": good, "bad": bad, "tip": play and play["tip"], "play": play,
+                "helper": name in basics.HELPERS,
                 "shift": shift, "harder": change < 0}
 
     def rank(self, ids):
-        """Dễ đứng trước; bằng điểm thì tướng có lời hướng dẫn đứng trước."""
-        return sorted((self.cards[i] for i in dict.fromkeys(ids)),
-                      key=lambda c: (-c["ease"], c["tip"] is None, c["name"]))
+        """Dễ đứng trước; bằng điểm thì xếp theo tên."""
+        return sorted((self.cards[i] for i in dict.fromkeys(ids)), key=lambda c: (-c["ease"], c["name"]))
 
     def by_role(self, limit=7):
-        return {role: self.rank(i for i, c in self.cards.items() if c["role"] == role)[:limit] for role in ROLES}
+        """Tướng dễ của từng vai trò; tướng phải dựa vào đội đứng sau tướng tự lo được."""
+        return {role: sorted(self.rank(i for i, c in self.cards.items() if c["role"] == role),
+                             key=lambda c: (c["level"] == "Khó", c["helper"]))[:limit] for role in ROLES}
 
-    def suggest(self, ids):
-        """(vài tướng nên chọn, lời nhận xét). Luôn đưa nhiều lựa chọn, người chơi tự quyết."""
+    def covered(self, others):
+        """Đội đã có người đỡ đòn và người gây sát thương chính chưa. Chưa thấy đủ bốn đồng đội thì coi như chưa."""
+        return len(set(others)) >= 4 and not {"front", "carry"} & set(self.needs(others))
+
+    def suggest(self, ids, others=()):
+        """(vài tướng nên chọn, lời nhận xét). Luôn đưa nhiều lựa chọn, người chơi tự quyết.
+
+        Tướng dễ bấm mà ít sát thương, không đỡ được đòn (basics.HELPERS) chỉ được đưa lên trước khi đội đã đủ người
+        đỡ và người đánh; chưa đủ thì tướng vừa sức mà tự lo được đứng trước.
+        """
         ranking = self.rank(ids)
         if not ranking:
             return [], ""
         easy = [c for c in ranking if c["level"] == "Dễ"][:SUGGESTED]
+        if any(c["helper"] for c in easy) and not self.covered(others):
+            alone = [c for c in ranking if not c["helper"] and (c["level"] == "Dễ" or c["ease"] >= FAIR)]
+            helpers = [c for c in ranking if c["helper"] and c["level"] == "Dễ"]
+            return (alone + helpers)[:SUGGESTED], ("Tướng hỗ trợ dễ bấm nhưng phải dựa vào đồng đội, nên tướng tự đánh "
+                                                   "hoặc đỡ đòn được xếp trước.")
         if easy:
             return easy, ("Các tướng dễ nhất đang có. Chọn con nào bạn thấy thích." if len(easy) > 1 else
                           "Chỉ có một tướng dễ trong số này.")

@@ -136,6 +136,7 @@ def test_whole_flow(a):
                   and second["offer"]["cards"] == 3, "lần hai báo đủ ba lõi")
             check(watcher.step() == [], "màn hình không đổi thì không báo lại")
             screens["now"] = np.full_like(offer, 90)
+            watcher.last_seen = adv.time.monotonic()  # máy bận thì lần đọc trước có thể đã lâu
             check(watcher.step() == [] and not watcher.busy, "vừa mất bảng thì chưa vội báo đóng")
             watcher.last_seen -= 5
             check(watcher.step() == [("closed", None)], "mất bảng lâu thì báo đã đóng")
@@ -297,6 +298,9 @@ def test_skill_order(a):
     check(len(plan("EQW", 3, 0, 0, 0, 0)["next"]) == 18 and plan("EQW", 3, 0, 0, 0, 0)["points"] == 3, "đầu trận 3 điểm")
     check(skill_order.direction("mage", [["Health", "Armor"], ["Health", "SpellBlock"]]) == "tank", "đi đồ trâu")
     check(skill_order.direction("marksman", [["SpellDamage"], ["SpellDamage"]]) == "ap", "đi đồ phép")
+    care, burst = ["SpellDamage", "ManaRegen"], ["SpellDamage"]
+    check(skill_order.direction("enchanter", [care, care, burst]) == "support", "đồ hỗ trợ có phép vẫn là hỗ trợ")
+    check(skill_order.direction("enchanter", [burst, burst, care]) == "ap", "tướng hỗ trợ lên đồ phép thật")
     with FakeGame("KIWI", "Lux", enemies=MAGES, ranks=(1, 1, 1, 0)) as url:
         check(adv.live_game(a, url)["me"]["ranks"] == dict(Q=1, W=1, E=1, R=0), "đọc cấp chiêu từ game")
     with FakeGame("KIWI", "Lux", enemies=MAGES) as url:

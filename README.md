@@ -10,7 +10,8 @@ App Windows hỗ trợ người chơi ARAM Hỗn Loạn và TFT (Đấu Trườn
 - Gợi ý đồ nên mua, nên bán theo đội địch, lấy từ Live Client Data API chính thức của game.
 - Chấm từng món bạn đang mang (hợp, tạm được, nên đổi), kể cả khi mua nhầm hoặc mở lại app giữa trận.
 - Mỗi lần bạn mở bảng Tab, app đọc lõi của đội địch trên bảng đó rồi tính lại đồ. Nhiều lõi dùng chung một hình: lõi nào viền vàng là còn phân vân, trỏ chuột vào nó khi mở Tab để app đọc tên, hoặc bấm vào nó trong app để chọn. Ô hiện hình kỹ năng là lõi cường hóa kỹ năng đó của tướng.
-- Tab Hướng dẫn chơi: nội tại và các chiêu của tướng, nên nâng chiêu nào trước theo hướng đồ (trâu, AD, AP), điểm kế tiếp dành cho chiêu nào tính từ cấp chiêu đang có, và cách đi tiếp khi lỡ nâng sai. Thứ tự nâng do người viết app soạn (`skill_order.py`), là cách quen dùng chứ không phải tỉ lệ thắng.
+- Tướng hỗ trợ dễ bấm nhưng ít sát thương và không đỡ được đòn (`basics.HELPERS`) xếp sau tướng tự lo được, trừ khi đội đã đủ người đỡ và người đánh.
+- Tab Hướng dẫn chơi, xem được ngay lúc chờ vào trận: cách chơi cơ bản và thứ tự bấm chiêu (`basics.py`), nội tại và các chiêu của tướng, nên nâng chiêu nào trước theo hướng đồ (trâu, AD, AP), điểm kế tiếp dành cho chiêu nào tính từ cấp chiêu đang có, và cách đi tiếp khi lỡ nâng sai. Thứ tự nâng (`skill_order.py`) và cách chơi do người viết app soạn, là cách quen dùng chứ không phải tỉ lệ thắng.
 
 **TFT (mùa 19)**
 - 5 hướng đội hình lập trước trận, độ dễ tính từ tỉ lệ cửa hàng, việc nên làm ở mốc 2-1 đến 5-1.

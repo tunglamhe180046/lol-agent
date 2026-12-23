@@ -65,6 +65,7 @@ class App:
         self.power = threading.Event()  # công tắc, mặc định tắt
         self.state_text = None
         self.offer_open = False
+        self.waiting = False    # đang mở tab Hướng dẫn chơi trong lúc trận tải
         self.stale, self.drawn = False, 0  # có gợi ý mới chưa vẽ; lần vẽ gần nhất
         self.best = {}          # lõi hợp nhất theo tướng, tính một lần
         self.again = threading.Event()  # người dùng bấm Đọc lại
@@ -93,8 +94,9 @@ class App:
         self.tabs.add(self.screen_tab, text="Xem màn hình")
         self.build_screen_tab()
         self.review.build(self.review_tab)
-        self.picks = champion_pick_view.PickScreen(self, self.pick_tab)
+        self.picks = None
         self.guide = guide_view.GuideScreen(self, self.guide_tab)
+        self.picks = champion_pick_view.PickScreen(self, self.pick_tab)
 
         self.show()
         root.update()
@@ -394,6 +396,13 @@ class App:
                     self.manual_me_items = self.manual_enemies = None
                     self.offer_open = False  # hết trận
                     self.show()
+                if self.game == "aram":
+                    if value["key"] in ("loading", "loading_match") and self.guide.champion():
+                        self.tabs.select(self.guide_tab)  # đang chờ vào trận: xem trước cách chơi
+                        self.waiting = True
+                    elif self.waiting and value["key"] == "aram":
+                        self.tabs.select(self.main_tab)  # trận bắt đầu
+                        self.waiting = False
             elif kind == "lobby":  # đang ở phòng chọn tướng
                 if not self.picks.options():
                     self.tabs.select(self.pick_tab)
