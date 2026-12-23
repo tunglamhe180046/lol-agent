@@ -19,6 +19,8 @@ from tkinter import ttk
 from PIL import Image, ImageTk
 
 import advisor as adv
+import basics
+import champion_pick
 import champion_pick_view
 import guide_view
 import itemization
@@ -39,9 +41,15 @@ GAME = "Cửa sổ game"
 ACTIVE = "Màn hình đang dùng"
 WDA_EXCLUDEFROMCAPTURE = 0x11
 REDRAW_SECONDS = 3
+ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = .75, 1.5, .05   # cỡ chữ trang trong trận, tự chọn cho vừa cửa sổ
+WIDE = 1500  # cửa sổ rộng từ chừng này thì có thêm cột mô tả chiêu
 OFF_TEXT = "App đang tắt, không xem màn hình. Vào game rồi bấm nút Đang tắt để bật."
 CHOOSE_TEXT = "Chọn game trước khi bật: ARAM hoặc TFT."
 GAMES = {"aram": "ARAM", "tft": "TFT"}
+
+
+screen.user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+screen.user32.GetAncestor.restype = wintypes.HWND
 
 
 class App:
@@ -65,7 +73,9 @@ class App:
         self.power = threading.Event()  # công tắc, mặc định tắt
         self.state_text = None
         self.offer_open = False
-        self.waiting = False    # đang mở tab Hướng dẫn chơi trong lúc trận tải
+        self.zoom = 1           # hệ số cỡ chữ và hình lúc đang vẽ trang trong trận
+        self.fitted = {}        # hệ số vừa khít đã tìm được cho từng kiểu trang
+        self.page, self.parts = None, {}  # khung trang đang vẽ; từng phần của trang và dữ liệu đã vẽ
         self.stale, self.drawn = False, 0  # có gợi ý mới chưa vẽ; lần vẽ gần nhất
         self.best = {}          # lõi hợp nhất theo tướng, tính một lần
         self.again = threading.Event()  # người dùng bấm Đọc lại
@@ -76,6 +86,7 @@ class App:
         self.offer = None       # (các lõi đang chào, giờ đọc được)
         self.detected = None    # tướng nhận từ game
         self.images = {}
+        self.resizing, self.size = None, None
 
         root.title("LoL Agent")
         root.configure(bg=BG)
@@ -86,21 +97,23 @@ class App:
         self.status = tk.Label(root, bg=BG, fg=MUTED, font=(FONT, 11), anchor="w", padx=16, pady=8,
                                text=CHOOSE_TEXT)
         self.status.pack(side="bottom", fill="x")
-        self.tabs = ttk.Notebook(root)
+        self.tabs = ttk.Notebook(root, style="Bare.TNotebook")  # ARAM chỉ có một trang, không cần hàng tab
         self.tabs.pack(fill="both", expand=True, padx=12)
-        self.pick_tab, self.main_tab, self.guide_tab, self.screen_tab, self.review_tab = (
-            tk.Frame(self.tabs, bg=BG) for _ in range(5))
+        self.pick_tab, self.main_tab, self.screen_tab, self.review_tab = (
+            tk.Frame(self.tabs, bg=BG) for _ in range(4))
         self.tabs.add(self.main_tab, text="Trong trận")
         self.tabs.add(self.screen_tab, text="Xem màn hình")
         self.build_screen_tab()
         self.review.build(self.review_tab)
         self.picks = None
-        self.guide = guide_view.GuideScreen(self, self.guide_tab)
+        self.guide = guide_view.GuideScreen(self)
         self.picks = champion_pick_view.PickScreen(self, self.pick_tab)
 
         self.show()
         root.update()
         root.deiconify()  # có trình khởi chạy mở cửa sổ ở dạng thu nhỏ
+        self.tabs.bind("<<NotebookTabChanged>>", lambda _: self.paint_pages())
+        self.tabs.bind("<Configure>", self.resized)
         if not visible:
             self.hide_from_capture()
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -122,6 +135,19 @@ class App:
         self.root.geometry(f"{width}x{height}+{left}+{top}")
         self.monitors = monitors
 
+    def resized(self, _):
+        """Đổi cỡ cửa sổ xong thì vẽ lại cho vừa; đang kéo thì chờ kéo xong."""
+        if self.resizing:
+            self.root.after_cancel(self.resizing)
+        self.resizing = self.root.after(200, self.after_resize)
+
+    def after_resize(self):
+        self.resizing = None
+        size = (self.tabs.winfo_width(), self.tabs.winfo_height())
+        if size != self.size:
+            self.size = size
+            self.show()
+
     def style(self):
         style = ttk.Style(self.root)
         style.theme_use("clam")
@@ -133,6 +159,8 @@ class App:
         style.map("TNotebook.Tab", background=[("selected", CARD)], foreground=[("selected", TEXT)],
                   padding=[("selected", (16, 8))], expand=[("selected", (0, 0, 0, 0))],
                   lightcolor=[("selected", CARD)])
+        style.layout("Bare.TNotebook.Tab", [])  # không vẽ hàng tab
+        style.configure("Bare.TNotebook", background=BG, borderwidth=0, bordercolor=BG, tabmargins=0)
         style.configure("TCombobox", fieldbackground=CARD, background=LINE, foreground=TEXT,
                         arrowcolor=TEXT, bordercolor=LINE, insertcolor=TEXT, padding=5)
         style.map("TCombobox", fieldbackground=[("readonly", CARD)], foreground=[("readonly", TEXT)])
@@ -160,12 +188,16 @@ class App:
         self.tft.build_toolbar(self.bars["tft"])
         self.paint_switch()
         bar = self.bars["aram"]
+        self.page_button, self.watch_button = (
+            tk.Button(bar, command=command, relief="flat", bg=CARD, fg=TEXT, activebackground=LINE, activeforeground=TEXT,
+                      font=(FONT, 11), cursor="hand2", pady=6) for command in (self.turn_page, self.watch_screen))
+        self.page_button.pack(side="left", padx=(0, 16))
         self.label(bar, "Tướng", 11, MUTED).pack(side="left")
         self.names = sorted(c["name"] for c in self.advisor.champions.values())
         self.choice = tk.StringVar(value=AUTO)
         self.picker = ttk.Combobox(bar, textvariable=self.choice, values=[AUTO, *self.names],
-                                   width=24, font=(FONT, 12))
-        self.picker.pack(side="left", padx=(8, 24))
+                                   width=17, font=(FONT, 12))
+        self.picker.pack(side="left", padx=(8, 16))
         self.picker.bind("<KeyRelease>", self.filter_names)
         self.picker.bind("<Return>", self.pick)
         self.picker.bind("<<ComboboxSelected>>", self.pick)
@@ -178,17 +210,44 @@ class App:
             self.sources[name] = {"monitor": m["id"]}
         self.source = tk.StringVar(value=GAME)
         ttk.Combobox(bar, textvariable=self.source, values=list(self.sources), state="readonly",
-                     width=20, font=(FONT, 12)).pack(side="left", padx=8)
+                     width=17, font=(FONT, 12)).pack(side="left", padx=8)
+        self.watch_button.pack(side="left")
         # Luồng đọc màn hình không được chạm vào biến của Tk, nên giữ bản sao thường.
         self.fixed, self.where = None, self.sources[GAME]
         self.source.trace_add("write", lambda *_: setattr(
             self, "where", self.sources[self.source.get()]))
 
+    # ---- Đổi trang ARAM: chọn tướng trước trận, còn trong trận thì mọi thứ ở một trang ----
+
+    def open_match(self):
+        self.tabs.select(self.main_tab)
+        self.show()
+
+    def turn_page(self):
+        if self.tabs.select() == str(self.main_tab):
+            self.tabs.select(self.pick_tab)
+        else:
+            self.open_match()
+
+    def watch_screen(self):
+        if self.tabs.select() == str(self.screen_tab):
+            self.open_match()
+        else:
+            self.tabs.select(self.screen_tab)
+
+    def paint_pages(self):
+        now = self.tabs.select()
+        self.page_button.config(text="Chọn tướng" if now == str(self.main_tab) else "Trang trong trận")
+        self.watch_button.config(text="Đóng" if now == str(self.screen_tab) else "Xem thử")
+
+    def face(self, size, bold=False):
+        return FONT, round(size * self.zoom), "bold" if bold else "normal"
+
     def label(self, parent, text, size, color=TEXT, bold=False, **options):
-        return tk.Label(parent, text=text, bg=parent["bg"], fg=color,
-                        font=(FONT, size, "bold" if bold else "normal"), **options)
+        return tk.Label(parent, text=text, bg=parent["bg"], fg=color, font=self.face(size, bold), **options)
 
     def icon(self, path, size, bright=False):
+        size = round(size * self.zoom)
         key = (path, size, bright)
         if key not in self.images:
             try:
@@ -203,8 +262,6 @@ class App:
 
     def hide_from_capture(self):
         user32 = screen.user32
-        user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-        user32.GetAncestor.restype = wintypes.HWND
         user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
         user32.SetWindowDisplayAffinity(
             user32.GetAncestor(self.root.winfo_id(), 2), WDA_EXCLUDEFROMCAPTURE)
@@ -230,17 +287,16 @@ class App:
             bar.pack_forget()
         self.game = game
         self.bars[game].pack(side="left", padx=(12, 0))
+        self.tabs.config(style="TNotebook" if game == "tft" else "Bare.TNotebook")
         if game == "tft":
             self.tabs.add(self.review_tab, text="Sau trận")
         elif str(self.review_tab) in self.tabs.tabs():
             self.tabs.hide(self.review_tab)
         if game == "aram":  # bước đầu của ARAM là chọn tướng, nên tab này đứng trước
             self.tabs.insert(0, self.pick_tab, text="Chọn tướng")
-            self.tabs.insert(2, self.guide_tab, text="Hướng dẫn chơi", state="normal")
             self.tabs.select(self.main_tab if self.fixed else self.pick_tab)
         elif str(self.pick_tab) in self.tabs.tabs():
             self.tabs.hide(self.pick_tab)
-            self.tabs.hide(self.guide_tab)
             self.tabs.select(self.main_tab)
         self.detected = self.offer = self.advice = None
         self.manual_me_items = self.manual_enemies = None
@@ -396,13 +452,8 @@ class App:
                     self.manual_me_items = self.manual_enemies = None
                     self.offer_open = False  # hết trận
                     self.show()
-                if self.game == "aram":
-                    if value["key"] in ("loading", "loading_match") and self.guide.champion():
-                        self.tabs.select(self.guide_tab)  # đang chờ vào trận: xem trước cách chơi
-                        self.waiting = True
-                    elif self.waiting and value["key"] == "aram":
-                        self.tabs.select(self.main_tab)  # trận bắt đầu
-                        self.waiting = False
+                if self.game == "aram" and value["key"] in ("loading", "loading_match") and self.guide.champion():
+                    self.tabs.select(self.main_tab)  # đang chờ vào trận: xem trước cách chơi, đồ và lõi
             elif kind == "lobby":  # đang ở phòng chọn tướng
                 if not self.picks.options():
                     self.tabs.select(self.pick_tab)
@@ -442,30 +493,128 @@ class App:
         if self.stale and not self.offer_open and time.monotonic() - self.drawn > REDRAW_SECONDS:
             self.show()
 
-    # ---- Tab trong trận: bảng chọn lõi, chọn xong thì tới hướng dẫn lên đồ ----
+    # ---- Trang trong trận: lõi, đồ, mẹo chơi, nâng chiêu và đội địch cùng nằm trên một trang ----
 
     def show(self):
         self.stale, self.drawn = False, time.monotonic()
-        self.guide.show()
+        champion = self.guide.champion() if self.game == "aram" else None
+        if champion:
+            return self.show_match(champion)
+        self.page, self.parts = None, {}
         for child in self.main_tab.winfo_children():
             child.destroy()
         if self.game is None:
             return self.show_choice()
         if self.game == "tft":
             return self.tft.show(self.main_tab)
-        champion = self.champion()
-        if not champion:
-            message = (OFF_TEXT if not self.power.is_set() else self.state_text or "Vào trận để app tự nhận tướng, hoặc chọn tướng ở ô phía trên.")
-            self.label(self.main_tab, message, 15, MUTED, wraplength=900).pack(expand=True)
-            return
-        header = tk.Frame(self.main_tab, bg=BG, pady=10)
-        header.pack(fill="x")
-        tk.Label(header, image=self.icon(champion["icon"], 48), bg=BG).pack(side="left")
-        self.label(header, champion["name"], 20, bold=True, padx=12).pack(side="left")
-        if self.offer and self.offer_open:
-            self.show_offer(header, champion)
+        message = (OFF_TEXT if not self.power.is_set() else self.state_text or "Vào trận để app tự nhận tướng, hoặc chọn tướng ở ô phía trên.")
+        self.label(self.main_tab, message, 15, MUTED, wraplength=900).pack(expand=True)
+
+    def show_match(self, champion):
+        """Vẽ trang trong trận. Chỉ phần nào có dữ liệu mới thì vẽ lại, để màn hình không nháy và nhẹ máy."""
+        width, height = max(self.tabs.winfo_width(), 1000), max(self.tabs.winfo_height(), 500)
+        advice, guide = self.current_advice(champion), self.guide.advise(champion)
+        manual = self.manual_me_items is not None or self.manual_enemies is not None
+        offer = self.offer if self.offer_open else None
+        if manual:
+            note = "Đồ đã chỉnh tay, đã tính lại theo lựa chọn của bạn"
+        elif advice["team"]:
+            note = "Cuối trận: ưu tiên đồ khắc chế đội địch" if advice["late"] else "Đồ gợi ý theo đội địch hiện tại"
         else:
-            self.show_guide(header, champion)
+            note = "Chưa vào trận: đồ thường dùng của tướng"
+        if not self.champion():
+            note = "Xem trước lúc chờ vào trận"
+        strip = "offer" if offer else None if advice["late"] else "best"  # cuối trận đã chọn hết lõi, nhường chỗ cho đồ
+        owned = bool(advice["team"] or advice["bag"])
+        shape = (width, height, strip, owned, bool(guide and guide["ranks"]))
+        self.zoom = self.fitted.setdefault(shape, max(ZOOM_MIN, min(ZOOM_MAX, width / 1650, height / 850)))
+        page = (champion["id"], shape, self.zoom, note)
+        columns = {"play": 9, "buys": 8, "enemies": 8, **({"skills": 7} if width >= WIDE else {})}
+        inner = width * columns["play"] / sum(columns.values()) - 40
+        try:
+            if page != self.page:
+                self.page, self.parts = page, {}
+                self.build_page(champion, note, manual, strip, owned, columns)
+            for name, data, draw in (
+                    ("offer", offer, lambda box: self.show_offer(box, champion)),
+                    ("best", champion["id"], lambda box: self.show_best_augments(box, champion)),
+                    ("owned", advice["bag"], lambda box: self.draw_owned(box, advice)),
+                    ("play", guide, lambda box: self.guide.draw_play(box, champion, guide, inner)),
+                    ("buys", [advice[k] for k in ("buys", "sells", "extra", "owned")], lambda box: self.draw_buys(box, advice)),
+                    ("enemies", (advice["team"], advice["summary"]), lambda box: self.draw_enemies(box, advice)),
+                    ("skills", champion["id"], lambda box: self.guide.draw_skills(box, champion))):
+                part = self.parts.get(name)
+                if part and part["data"] != (data := repr(data)):
+                    part["data"] = data
+                    for child in part["box"].winfo_children():
+                        child.destroy()
+                    draw(part["box"])
+        finally:
+            self.zoom = 1
+        self.root.after(60, self.fit, page)
+
+    def build_page(self, champion, note, manual, strip, owned, columns):
+        """Dựng các khung trống của trang; nội dung từng khung do show_match vẽ vào."""
+        for child in self.main_tab.winfo_children():
+            child.destroy()
+        header = tk.Frame(self.main_tab, bg=BG, pady=2)
+        header.pack(fill="x", pady=(0, 6))
+        tk.Label(header, image=self.icon(champion["icon"], 44), bg=BG).pack(side="left")
+        words = tk.Frame(header, bg=BG, padx=10)
+        words.pack(side="left")
+        self.label(words, champion["name"], 17, bold=True, anchor="w", pady=0).pack(fill="x")
+        play = basics.play(champion["id"], champion_pick.TIPS)
+        if play:
+            self.label(words, f"{play['kind']}. {play['note']}", 10, MUTED, anchor="w", pady=0).pack(fill="x")
+        if manual:
+            tk.Button(header, text="Theo trận thật", command=self.clear_manual, relief="flat",
+                      bg=LINE, fg=TEXT, activebackground=CARD, activeforeground=TEXT,
+                      cursor="hand2", font=(FONT, 10), padx=8, pady=2).pack(side="right", padx=(8, 0))
+        self.label(header, note, 11, LEVEL_COLOR["Tạm"] if manual or not self.champion() else MUTED).pack(side="right")
+
+        def part(name, box):
+            self.parts[name] = {"box": box, "data": None}
+            return box
+        if strip:
+            part(strip, tk.Frame(self.main_tab, bg=BG)).pack(fill="x", pady=(0, 8))
+        if owned:
+            part("owned", tk.Frame(self.main_tab, bg=CARD, padx=12, pady=5)).pack(fill="x", pady=(0, 8))
+        body = tk.Frame(self.main_tab, bg=BG)
+        body.pack(fill="both", expand=True)
+        body.rowconfigure(0, weight=1)
+        for column, (name, weight) in enumerate(columns.items()):
+            body.columnconfigure(column, weight=weight, uniform="page")
+            box = part(name, tk.Frame(body, bg=CARD, padx=12, pady=8))
+            box.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 8, 0))
+            box.pack_propagate(False)
+
+    def overflow(self):
+        """Cột dài nhất cần gấp mấy lần chỗ đang có; trên 1 là đang có chữ bị cắt."""
+        worst = 0
+        for name in ("play", "buys", "enemies", "skills"):
+            if name in self.parts:
+                box = self.parts[name]["box"]
+                need = 16
+                for child in box.winfo_children():
+                    pad = child.pack_info()["pady"]
+                    need += child.winfo_reqheight() + (sum(pad) if isinstance(pad, tuple) else 2 * pad)
+                worst = max(worst, need / max(box.winfo_height(), 1))
+        return worst
+
+    def fit(self, page, again=2):
+        """Chữ bị cắt thì thu nhỏ cả trang rồi vẽ lại, tới khi vừa. Cỡ tìm được thì nhớ lại cho lần sau."""
+        if page != self.page or not self.main_tab.winfo_ismapped():
+            return
+        if self.parts["play"]["box"].winfo_height() < 50:  # khung chưa được xếp chỗ, đo lúc này là sai
+            self.root.after(100, self.fit, page, again)
+            return
+        shape, zoom = page[1], page[2]
+        over = self.overflow()
+        if zoom > ZOOM_MIN and over > 1:
+            self.fitted[shape] = max(ZOOM_MIN, min(zoom - ZOOM_STEP, zoom / over ** .8))
+            self.show()
+        elif again:  # máy bận thì chữ còn đang xuống dòng, nên xem lại hai lần nữa
+            self.root.after(300 if again == 2 else 1000, self.fit, page, again - 1)
 
     def show_choice(self):
         box = tk.Frame(self.main_tab, bg=BG)
@@ -477,21 +626,19 @@ class App:
                       bg=CARD, fg=TEXT, activebackground=LINE, activeforeground=TEXT, cursor="hand2",
                       font=(FONT, 14)).pack(pady=6)
 
-    def show_offer(self, header, champion):
+    def show_offer(self, box, champion):
+        """Các lõi đang chào, xếp từ hợp nhất, nằm ở hàng trên cùng của trang."""
         offer, seen = self.offer
         augments, cards = offer["augments"], offer["cards"]
         missing = len(augments) < cards
-        note = f"Chỉ đọc được {len(augments)}/{cards} thẻ, đọc lúc {seen}" if missing else f"đọc lúc {seen}"
-        self.label(header, note, 13 if missing else 11,
-                   LEVEL_COLOR["Tạm"] if missing else MUTED).pack(side="right")
-        row = tk.Frame(self.main_tab, bg=BG)
-        row.pack(fill="both", expand=True)
-        row.rowconfigure(0, weight=1)
+        note = (f"Chỉ đọc được {len(augments)}/{cards} thẻ, đọc lúc {seen}. " if missing else f"Đọc lúc {seen}. ") + (
+            "Điểm là độ hợp với lối chơi của tướng, không phải tỉ lệ thắng.")
+        row = tk.Frame(box, bg=BG)
+        row.pack(fill="x")
         for column, result in enumerate(self.advisor.rank(champion, augments)):
             row.columnconfigure(column, weight=1, uniform="card")
             self.card(row, column, result)
-        self.label(self.main_tab, "Điểm là độ hợp với lối chơi của tướng, không phải tỉ lệ thắng.",
-                   11, MUTED).pack(anchor="w", pady=(10, 4))
+        self.label(box, note, 10, LEVEL_COLOR["Tạm"] if missing else MUTED, anchor="w", pady=0).pack(fill="x")
 
     def _enemies_from_advice(self, advice):
         if not advice or not advice.get("team"):
@@ -702,43 +849,9 @@ class App:
             setattr(self, "manual_enemies", None), dialog.destroy(), self.show()),
             relief="flat", bg=LINE, fg=TEXT, font=(FONT, 10), cursor="hand2", padx=10, pady=4).pack(side="right", padx=(0, 8))
 
-    def show_guide(self, header, champion):
-        advice = self.current_advice(champion)
-        manual = self.manual_me_items is not None or self.manual_enemies is not None
-        if manual:
-            tk.Button(header, text="Theo trận thật", command=self.clear_manual, relief="flat",
-                      bg=LINE, fg=TEXT, activebackground=CARD, activeforeground=TEXT,
-                      cursor="hand2", font=(FONT, 10), padx=8, pady=2).pack(side="right", padx=(8, 0))
-            note = "Đồ đã chỉnh tay — đã tính lại theo lựa chọn của bạn"
-        elif advice["team"]:
-            note = ("Cuối trận: ưu tiên đồ khắc chế đội địch" if advice["late"] else
-                    "Đồ gợi ý theo đội địch hiện tại")
-        else:
-            note = "Chưa vào trận: đồ thường dùng của tướng"
-        self.label(header, note, 11, LEVEL_COLOR["Tạm"] if manual else MUTED).pack(side="right")
-        if not advice["late"]:  # cuối trận đã chọn hết lõi, nhường chỗ cho đồ
-            self.show_best_augments(champion)  # đặt trước để luôn giữ được chỗ ở đáy
-        self.draw_owned(advice)
-        body = tk.Frame(self.main_tab, bg=BG)
-        body.pack(fill="both", expand=True)
-        body.rowconfigure(0, weight=1)
-        for column, (weight, draw) in enumerate((
-                (5, lambda box: self.draw_buys(box, advice)),
-                (4, lambda box: self.draw_enemies(box, advice)),
-                (3, lambda box: self.draw_skills(box, champion)))):
-            body.columnconfigure(column, weight=weight, uniform="guide")
-            box = tk.Frame(body, bg=CARD, padx=12, pady=8)
-            box.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 8, 0))
-            box.pack_propagate(False)
-            draw(box)
-
-    def draw_owned(self, advice):
+    def draw_owned(self, row, advice):
         """Hàng đồ người chơi đang mang, mỗi món kèm nhận xét có hợp với trận này không."""
         bag = advice["bag"]
-        if not advice["team"] and not bag:
-            return  # ngoài trận thì chưa có đồ
-        row = tk.Frame(self.main_tab, bg=CARD, padx=12, pady=5)
-        row.pack(fill="x", pady=(0, 8))
         title = tk.Frame(row, bg=CARD)
         title.grid(row=0, column=0, sticky="w", padx=(0, 12))
         self.label(title, "Đồ của bạn", 13, bold=True, anchor="w", pady=0).pack(fill="x")
@@ -773,7 +886,7 @@ class App:
         """Nhãn tự xuống dòng theo bề rộng của ô chứa."""
         item = self.label(box, text, size, color, justify="left", anchor="w", **options)
         item.pack(fill="x")
-        item.bind("<Configure>", lambda e: item.config(wraplength=max(e.width - margin, 60)))
+        item.bind("<Configure>", lambda e: item.config(wraplength=max(e.width - margin - 6, 60)))
         return item
 
     def draw_buys(self, box, advice):
@@ -904,29 +1017,7 @@ class App:
             self.drawn = 0
             self.wake.set()
 
-    def draw_skills(self, box, champion):
-        self.heading(box, "Nội tại và kỹ năng")
-        guide = self.guide.advise(champion)
-        if guide:  # chi tiết ở tab Hướng dẫn chơi
-            self.wrapped(box, self.guide.step(guide), 12, LEVEL_COLOR["Rất hợp"], bold=True)
-        for skill in self.items.skills.get(champion["id"], []):
-            passive = skill["key"] == "P"
-            line = tk.Frame(box, bg=CARD)
-            line.pack(fill="x", pady=(2, 0))
-            tk.Label(line, image=self.icon(skill["icon"], 26), bg=CARD).pack(side="left")
-            words = tk.Frame(line, bg=CARD, padx=6)
-            words.pack(side="left", fill="x", expand=True)
-            self.wrapped(words, f"{'Nội tại' if passive else skill['key']}: {skill['name']}",
-                         11 if passive else 10, bold=passive)
-            limit = 190 if passive else 65
-            text = " ".join(skill["text"].split())
-            if len(text) > limit:
-                text = text[:limit].rsplit(" ", 1)[0] + "…"
-            self.wrapped(box, text, 10, TEXT if passive else MUTED)
-
-    def show_best_augments(self, champion):
-        strip = tk.Frame(self.main_tab, bg=BG)
-        strip.pack(side="bottom", fill="x", pady=(8, 0))
+    def show_best_augments(self, strip, champion):
         for column, (rarity, title) in enumerate(adv.RARITIES.items()):
             strip.columnconfigure(column, weight=1, uniform="tier")
             box = tk.Frame(strip, bg=CARD, padx=12, pady=6)
@@ -948,31 +1039,23 @@ class App:
 
     def card(self, row, column, result):
         level = adv.label(result["score"])
-        card = tk.Frame(row, bg=CARD, padx=18, pady=16, highlightthickness=2,
+        card = tk.Frame(row, bg=CARD, padx=12, pady=6, highlightthickness=2,
                         highlightbackground=LEVEL_COLOR[level] if column == 0 else LINE)
-        card.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 12, 0))
+        card.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 8, 0))
         top = tk.Frame(card, bg=CARD)
         top.pack(fill="x")
-        tk.Label(top, image=self.icon(self.advisor.augments[result["id"]]["icon"], 72),
-                 bg=CARD).pack(side="left")
-        self.label(top, "?" if result["score"] is None else str(result["score"]), 34, LEVEL_COLOR[level], bold=True).pack(side="right")
-        name = self.label(card, result["name"], 18, RARITY_COLOR.get(result["rarity"], TEXT),
-                          bold=True, justify="left", anchor="w")
-        name.pack(fill="x", pady=(12, 0))
-        self.label(card, f"{level} · Lõi {adv.RARITIES.get(result['rarity'], '')}", 13,
-                   LEVEL_COLOR[level], anchor="w").pack(fill="x", pady=(2, 10))
-        wrapped = [name]
-        for reason in result["reasons"]:
-            wrapped.append(self.label(card, reason, 14, justify="left", anchor="w"))
-            wrapped[-1].pack(fill="x", pady=1)
-        wrapped.append(self.label(card, result["text"].replace("(?)", "…"), 11, MUTED,
-                                  justify="left", anchor="nw"))
-        wrapped[-1].pack(fill="both", expand=True, pady=(12, 0))
-
-        def wrap(event):
-            for item in wrapped:
-                item.config(wraplength=max(event.width - 44, 80))
-        card.bind("<Configure>", wrap)
+        tk.Label(top, image=self.icon(self.advisor.augments[result["id"]]["icon"], 44), bg=CARD).pack(side="left")
+        self.label(top, "?" if result["score"] is None else str(result["score"]), 24, LEVEL_COLOR[level], bold=True,
+                   pady=0).pack(side="right")
+        words = tk.Frame(top, bg=CARD, padx=8)
+        words.pack(side="left", fill="x", expand=True)
+        self.wrapped(words, result["name"], 14, RARITY_COLOR.get(result["rarity"], TEXT), bold=True, pady=0)
+        self.label(words, f"{level} · Lõi {adv.RARITIES.get(result['rarity'], '')}", 11, LEVEL_COLOR[level], anchor="w",
+                   pady=0).pack(fill="x")
+        for reason in result["reasons"][:3]:
+            self.wrapped(card, reason, 11, pady=0)
+        text = result["text"].replace("(?)", "…")
+        self.wrapped(card, text if len(text) <= 150 else text[:150].rsplit(" ", 1)[0] + "…", 10, MUTED, pady=0)
 
     # ---- Tab xem màn hình ----
 

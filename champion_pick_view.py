@@ -1,4 +1,4 @@
-"""Tab Chọn tướng: gợi ý tướng dễ và tướng đội đang cần, từ những tướng đang có ở phòng chọn."""
+"""Trang Chọn tướng, hiện trước khi vào trận: gợi ý tướng dễ và tướng đội đang cần, từ những tướng đang có ở phòng chọn."""
 import tkinter as tk
 from tkinter import ttk
 
@@ -79,17 +79,10 @@ class PickScreen:
         self.chosen = champion_id
         self.show()
 
-    def use(self, champion_id):
-        """Mở hướng dẫn lên đồ và lõi của tướng này ở tab Trong trận."""
-        self.app.choice.set(self.guide.cards[champion_id]["name"])
-        self.app.pick()
-        self.app.tabs.select(self.app.main_tab)
-
     def teach(self, champion_id):
-        """Mở tab Hướng dẫn chơi cho tướng này, không đổi tướng đang chọn của app."""
+        """Mở trang trong trận cho tướng này để xem trước, không đổi tướng đang chọn của app."""
         self.app.guide.preview = champion_id
-        self.app.guide.show()
-        self.app.tabs.select(self.app.guide_tab)
+        self.app.open_match()
 
     def color(self, card):
         return self.app.level_color[LEVELS[card["level"]]]
@@ -97,8 +90,7 @@ class PickScreen:
     # ---- Vẽ ----
 
     def show(self):
-        app, colors = self.app, self.app.colors
-        app.guide.show()
+        colors = self.app.colors
         for child in self.tab.winfo_children():
             child.destroy()
         self.draw_lobby()
@@ -287,10 +279,9 @@ class PickScreen:
                 app.tft.clickable(drop, lambda: self.remove(card["id"]))
             buttons = tk.Frame(box, bg=colors["card"])
             buttons.pack(side="bottom", fill="x", pady=(6, 0))  # đặt trước để không bị đẩy ra ngoài
-            for text, command in (("Hướng dẫn", lambda: self.teach(card["id"])), ("Đồ và lõi", lambda: self.use(card["id"]))):
-                tk.Button(buttons, text=text, command=command, relief="flat", cursor="hand2",
-                          font=(app.font, 11, "bold"), bg="#2b6cb0", fg="white", activebackground="#2b6cb0",
-                          activeforeground="white", pady=4).pack(side="left", fill="x", expand=True, padx=1)
+            tk.Button(buttons, text="Xem cách chơi, đồ và lõi", command=lambda: self.teach(card["id"]), relief="flat",
+                      cursor="hand2", font=(app.font, 11, "bold"), bg="#2b6cb0", fg="white", activebackground="#2b6cb0",
+                      activeforeground="white", pady=4).pack(fill="x", padx=1)
             if card["play"]:
                 app.wrapped(box, card["play"]["kind"], 11, "#5aa9f0", bold=True)
                 app.guide.draw_steps(box, self.chosen, card["play"]["steps"], 24)
