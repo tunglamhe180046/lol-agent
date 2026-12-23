@@ -54,6 +54,10 @@ FILLER = {
 BOOTS = {"mage": "3020", "enchanter": "3158", "marksman": "3006", "assassin": "3158",
          "fighter": "3047", "tank": "3047"}
 STEELCAPS, MERCURY = "3047", "3111"
+# Đồ địch lên có tạo lá chắn hoặc hồi máu/hút máu mạnh mà tag có thể chưa đủ.
+SHIELD_ITEMS = {"3040", "3053", "3121", "3155", "3156", "3190", "6673", "6692",
+                "6617", "3107", "3504", "6616", "6621", "3072"}
+HEAL_ITEMS = {"4633", "3146", "2517", "6610", "2502", "3083", "6617", "3107", "6620", "6621"}
 
 HEALERS = set("Aatrox Belveth Briar DrMundo Fiddlesticks Fiora Gwen Illaoi Kayn Maokai MasterYi Milio "
               "Nami Nasus Olaf Renekton Samira Senna Seraphine Sona Soraka Swain Sylas Taric Trundle "
@@ -163,6 +167,11 @@ class ItemAdvisor:
         if profile["tank"] >= .75 and not (ap or ad):
             magic = .7 if champion["info"]["magic"] >= champion["info"]["attack"] else .3
         worth = sum(i["gold"]["total"] for i in items)
+        item_ids = {i["id"] for i in items}
+        shield_count = len(item_ids & SHIELD_ITEMS)
+        heal_count = len(item_ids & HEAL_ITEMS)
+        lifesteal_count = len([t for t in tags if t in ("LifeSteal", "SpellVamp")])
+        has_lifesteal = bool(lifesteal_count) or bonus.get("PercentLifeStealMod", 0) > 0
         return {
             "id": champion["id"], "name": champion["name"], "icon": champion["icon"], "level": level,
             "kda": player["kda"], "items": [i["id"] for i in items], "worth": worth, "magic": magic,
@@ -170,9 +179,10 @@ class ItemAdvisor:
             "mr": stats["spellblock"] + stats["spellblockperlevel"] * growth + bonus["FlatSpellBlockMod"],
             "hp": stats["hp"] + stats["hpperlevel"] * growth + bonus["FlatHPPoolMod"],
             "bonus_hp": bonus["FlatHPPoolMod"],
-            "healer": champion["id"] in HEALERS or bool({"LifeSteal", "SpellVamp"} & set(tags)),
-            "heal": (champion["id"] in HEALERS) + .4 * len([t for t in tags if t in ("LifeSteal", "SpellVamp")]),
-            "shielder": champion["id"] in SHIELDERS,
+            "healer": champion["id"] in HEALERS or has_lifesteal or heal_count > 0,
+            "heal": (champion["id"] in HEALERS) + .4 * lifesteal_count + .35 * heal_count,
+            "shielder": champion["id"] in SHIELDERS or shield_count > 0,
+            "shield": (champion["id"] in SHIELDERS) + .75 * shield_count,
             "crit": tags.count("CriticalStrike") >= 1,
             "attack": "AttackSpeed" in tags or "CriticalStrike" in tags or profile["attack"] >= .6,
             "cc": champion["mechanics"]["cc"] >= HARD_CC,
@@ -196,7 +206,7 @@ class ItemAdvisor:
         cc = sum(e["cc"] for e in enemies)
         needs = {
             "heal": clip(sum(e["heal"] for e in enemies) / 2),
-            "shield": clip(sum(e["shielder"] for e in enemies) / 3),
+            "shield": clip(sum(e["shield"] for e in enemies) / 2.5),
             "armor": clip((armor - 55) / 65), "mr": clip((mr - 40) / 50),
             "hp": clip((sum(e["bonus_hp"] for e in enemies) / count - 250) / 900),
             "physical": clip((1 - magic - .35) / .4), "magic": clip((magic - .35) / .4),
@@ -296,7 +306,7 @@ class ItemAdvisor:
             queue += self.items[part].get("from", [])
         return best
 
-    def advise(self, champion, me=None, enemies=()):
+    def advise(self, champion, me=None, enemies=(), no_boots=False):
         """me = {items, gold, level} hoặc None khi chỉ tra cứu ngoài trận."""
         team = self.analyse(enemies)
         gold = me["gold"] if me else None
@@ -315,10 +325,11 @@ class ItemAdvisor:
             total = self.items[item_id]["gold"]["total"]
             return scores[item_id][0] + 25 * (1 - self.missing(item_id, Counter(parts)) / total)
 
-        wants_boots = not boots and champion["id"] not in NO_BOOTS
+        wants_boots = not no_boots and not boots and champion["id"] not in NO_BOOTS
         room = FULL_SLOTS - len(finished) - bool(boots) - wants_boots
+        ranked = sorted(scores, key=order, reverse=True)
         picked = []
-        for item_id in sorted(scores, key=order, reverse=True):
+        for item_id in ranked:
             if len(picked) >= room:
                 break
             if item_id not in finished and not clash(item_id, finished + picked):
@@ -327,8 +338,8 @@ class ItemAdvisor:
         if wants_boots:
             plan.insert(0 if finished or parts["1001"] else min(1, len(plan)),
                         self.boots(champion, style, team))
-        buys, bag, purse = [], Counter(parts), gold
-        for position, (item_id, reasons) in enumerate(plan):
+
+        def make_entry(item_id, reasons, bag, purse):
             before = Counter(bag)
             cost = self.missing(item_id, bag)
             entry = {"id": item_id, "name": self.items[item_id]["name"], "cost": cost,
@@ -342,12 +353,26 @@ class ItemAdvisor:
                     if part:
                         entry["note"] = f"Mua trước: {self.items[part[0]]['name']} ({part[1]})"
                     purse = 0  # dồn tiền cho món đứng trước
+            return entry, purse
+
+        buys, bag, purse = [], Counter(parts), gold
+        for item_id, reasons in plan:
+            entry, purse = make_entry(item_id, reasons, bag, purse)
             buys.append(entry)
+
+        extra = None
+        if wants_boots:
+            alt_id = next((i for i in ranked if i not in finished and i not in picked
+                           and not clash(i, finished + picked)), None)
+            if alt_id:
+                extra, _ = make_entry(alt_id, scores[alt_id][1], Counter(parts), gold)
+
         return {"style": style, "team": team, "summary": self.summary(team) if team else [],
-                "buys": buys, "sells": self.sells(owned, finished, picked, scores, clash, team),
+                "buys": buys, "extra": extra, "no_boots": no_boots,
+                "sells": self.sells(owned, finished, picked, scores, clash, team, boots, no_boots),
                 "owned": owned, "full": len(owned) >= FULL_SLOTS}
 
-    def sells(self, owned, finished, picked, scores, clash, team):
+    def sells(self, owned, finished, picked, scores, clash, team, boots=None, no_boots=False):
         """Món nên bán: đồ khởi đầu khi hết ô, và món đã mất tác dụng trước đội địch này."""
         out, full = [], len(owned) >= FULL_SLOTS
         for item_id in owned:
@@ -355,10 +380,17 @@ class ItemAdvisor:
                 out.append({"id": item_id, "name": self.items[item_id]["name"], "to": None,
                             "gain": self.items[item_id]["gold"]["sell"], "now": full,
                             "reason": "đồ khởi đầu, nhường ô cho món lớn"})
-        if not team or len(finished) < 3:
-            return out
         spare = [i for i in sorted(scores, key=lambda i: -scores[i][0])
                  if i not in finished and i not in picked]  # món sắp mua thì không cần bán gì để đổi
+        if no_boots and boots:
+            alt = next((i for i in spare if not clash(i, finished + picked)), None)
+            if alt:
+                out.append({"id": boots, "name": self.items[boots]["name"], "to": alt,
+                            "to_name": self.items[alt]["name"], "now": full or len(finished) >= FULL_SLOTS - 1,
+                            "gain": self.items[boots]["gold"]["sell"],
+                            "reason": f"không lên giày ở ARAM, đổi sang {self.items[alt]['name']}"})
+        if not team or len(finished) < 3:
+            return out
         swaps = []
         for old in finished:
             value, why = scores.get(old, (45, ["không nằm trong bộ đồ thường dùng"]))

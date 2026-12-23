@@ -294,6 +294,7 @@ class Watcher:
         self.reader = vision.TextReader("aram")
         self.items = itemization.ItemAdvisor(advisor)
         self.expected = None  # "aram" hoặc "tft" nếu người dùng đã chọn game trong app
+        self.no_boots = False
         self.reset()
 
     def reset(self):
@@ -334,7 +335,7 @@ class Watcher:
             self.advice = None
             events.append(("champion", champion))
         if game.get("me"):
-            advice = self.items.advise(champion, game["me"], game["enemies"])
+            advice = self.items.advise(champion, game["me"], game["enemies"], no_boots=self.no_boots)
             if advice != self.advice:
                 self.advice = advice
                 events.append(("advice", advice))

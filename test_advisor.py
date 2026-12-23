@@ -213,6 +213,29 @@ def test_items(a):
     check(not {s["to"] for s in result["sells"]} & set(buys), "không khuyên bán để đổi lấy món sắp mua")
     check("3111" in advise("Ornn", MAGES)[1] and "3047" in advise("Ornn", SHOOTERS)[1], "đổi giày theo địch")
     check("3036" in advise("Jinx", ARMORED)[1], "địch nhiều giáp thì cần xuyên giáp")
+    no_boots_res = advisor.advise(a.champion("Malzahar"), None, (), no_boots=True)
+    no_boots_ids = [b["id"] for b in no_boots_res["buys"]]
+    check(len(no_boots_ids) == 6 and not any(advisor.is_boots(i) for i in no_boots_ids)
+          and no_boots_res["extra"] is None, f"chế độ không lên giày phải cho 6 món không giày: {no_boots_ids}")
+    with_boots_res = advisor.advise(a.champion("Malzahar"), None, (), no_boots=False)
+    check(with_boots_res["extra"] is not None
+          and with_boots_res["extra"]["id"] not in [b["id"] for b in with_boots_res["buys"]]
+          and not advisor.is_boots(with_boots_res["extra"]["id"]),
+          f"khi còn giày phải gợi ý thêm 1 món thay thế: {with_boots_res['extra']}")
+    sell_boots_res = advisor.advise(a.champion("Malzahar"),
+                                    {"items": ["3020", "6653", "3157", "3089", "4645"], "gold": 3200, "level": 18},
+                                    (), no_boots=True)
+    check(any(s["id"] == "3020" and s["to"] for s in sell_boots_res["sells"]),
+          f"bật không lên giày khi đã có giày phải khuyên bán giày đổi món thứ 6: {sell_boots_res['sells']}")
+    shield_enemies = [
+        {"champion": a.champion("Darius"), "level": 18, "kda": (5, 2, 3), "items": ["3053", "3156"]},
+        {"champion": a.champion("Jinx"), "level": 18, "kda": (4, 3, 2), "items": ["6673", "3031"]},
+        {"champion": a.champion("Syndra"), "level": 18, "kda": (3, 2, 4), "items": ["3040", "3089"]},
+    ]
+    zed_vs_shields = advisor.advise(a.champion("Zed"), None, shield_enemies)
+    check(all(e["shielder"] for e in zed_vs_shields["team"]["enemies"])
+          and "6695" in [b["id"] for b in zed_vs_shields["buys"]],
+          f"địch lên đồ tạo lá chắn phải nhận diện và gợi ý Kiếm Ác Xà: {zed_vs_shields['buys']}")
     for champion in a.champions.values():  # mọi tướng đều có đủ gợi ý, không trùng nhóm
         for enemies in ((), [{"champion": a.champion(n), "level": 18, "kda": k, "items": i.split()}
                              for n, i, k in ARMORED]):
