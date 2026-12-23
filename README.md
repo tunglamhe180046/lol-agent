@@ -11,7 +11,7 @@ App Windows hỗ trợ người chơi ARAM Hỗn Loạn và TFT (Đấu Trườn
 - Chấm từng món bạn đang mang (hợp, tạm được, nên đổi), kể cả khi mua nhầm hoặc mở lại app giữa trận.
 - Mỗi lần bạn mở bảng Tab, app đọc lõi của đội địch trên bảng đó rồi tính lại đồ. Nhiều lõi dùng chung một hình: lõi nào viền vàng là còn phân vân, trỏ chuột vào nó khi mở Tab để app đọc tên, hoặc bấm vào nó trong app để chọn. Ô hiện hình kỹ năng là lõi cường hóa kỹ năng đó của tướng.
 - Tướng hỗ trợ dễ bấm nhưng ít sát thương và không đỡ được đòn (`basics.HELPERS`) xếp sau tướng tự lo được, trừ khi đội đã đủ người đỡ và người đánh.
-- Trước trận là trang chọn tướng. Vào trận thì mọi thứ nằm trên **một trang**: lõi, đồ đang mang, mẹo và combo, nâng chiêu, đồ nên mua, đội địch. Cỡ chữ tự chọn cho vừa cửa sổ, và chỉ phần có dữ liệu mới mới vẽ lại.
+- Trước trận là trang chọn tướng. Vào trận thì mọi thứ nằm trên **một trang**: lõi, đồ đang mang, mẹo và combo, nâng chiêu, đồ nên mua, đội địch. Cỡ chữ tự chọn cho vừa cửa sổ, và chỉ phần có dữ liệu mới mới vẽ lại. Nút Toàn màn hình hoặc phím F11 để phóng to.
 - Phần cách chơi, xem được ngay lúc chờ vào trận: cách chơi cơ bản và combo cho ba tình huống: cấu máu, giao tranh, bị áp sát (`basics.py`, trong trận thì bỏ qua chiêu chưa học), nội tại và các chiêu của tướng, nên nâng chiêu nào trước theo hướng đồ (trâu, AD, AP), điểm kế tiếp dành cho chiêu nào tính từ cấp chiêu đang có, và cách đi tiếp khi lỡ nâng sai. Thứ tự nâng (`skill_order.py`) do người viết app soạn. Thứ tự combo được đối chiếu với mô tả chiêu của Riot và các combo trong [awesome-league-of-legends](https://github.com/sorena-ai/awesome-league-of-legends) (Apache-2.0). Đây là cách quen dùng chứ không phải tỉ lệ thắng.
 
 **TFT (mùa 19)**

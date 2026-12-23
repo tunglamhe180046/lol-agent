@@ -112,8 +112,11 @@ class App:
         self.show()
         root.update()
         root.deiconify()  # có trình khởi chạy mở cửa sổ ở dạng thu nhỏ
+        self.fill_screen()
         self.tabs.bind("<<NotebookTabChanged>>", lambda _: self.paint_pages())
         self.tabs.bind("<Configure>", self.resized)
+        root.bind("<F11>", lambda _: self.full_screen())
+        root.bind("<Escape>", lambda _: self.full_screen(False))
         if not visible:
             self.hide_from_capture()
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -133,7 +136,26 @@ class App:
         top = target["top"] + (target["height"] - height) // 5
         # Màn hình bên trái có tọa độ âm. Tk cần "+-1600"; "-1600" lại là tính từ mép phải.
         self.root.geometry(f"{width}x{height}+{left}+{top}")
-        self.monitors = monitors
+        self.monitors, self.spare = monitors, target["id"] not in busy and len(monitors) > 1
+
+    def fill_screen(self):
+        """Có màn hình trống riêng thì phóng to hết cỡ, để mọi thứ nằm trên một trang."""
+        if self.spare:
+            self.root.state("zoomed")
+
+    def full_screen(self, on=None):
+        on = not self.root.attributes("-fullscreen") if on is None else on
+        if on == bool(self.root.attributes("-fullscreen")):
+            return
+        x, y = self.root.winfo_rootx() + self.root.winfo_width() // 2, self.root.winfo_rooty() + 40
+        self.root.attributes("-fullscreen", on)
+        if on:  # Tk luôn phóng ra màn hình chính, tức là đè lên game, nên đưa về đúng màn hình đang đứng
+            here = next((m for m in screen.list_monitors() if 0 <= x - m["left"] < m["width"] and 0 <= y - m["top"] < m["height"]), None)
+            if here:
+                self.root.update_idletasks()
+                screen.user32.SetWindowPos(wintypes.HWND(screen.user32.GetAncestor(self.root.winfo_id(), 2)), None, here["left"],
+                                           here["top"], here["width"], here["height"], 0x14)  # giữ thứ tự cửa sổ
+        self.full_button.config(text="Thu nhỏ" if on else "Toàn màn hình")
 
     def resized(self, _):
         """Đổi cỡ cửa sổ xong thì vẽ lại cho vừa; đang kéo thì chờ kéo xong."""
@@ -178,6 +200,9 @@ class App:
                                       bg="#2b6cb0", fg="white", activebackground="#2b6cb0",
                                       activeforeground="white", disabledforeground=MUTED)
         self.reset_button.pack(side="right", padx=10)
+        self.full_button = tk.Button(bar, text="Toàn màn hình", command=self.full_screen, relief="flat", bg=CARD, fg=TEXT,
+                                     activebackground=LINE, activeforeground=TEXT, font=(FONT, 11), cursor="hand2", pady=6)
+        self.full_button.pack(side="right")
         self.game_buttons = {}
         for key, name in GAMES.items():
             button = tk.Button(bar, text=name, command=lambda k=key: self.choose_game(k), relief="flat",
