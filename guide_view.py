@@ -68,29 +68,33 @@ class GuideScreen:
             app.label(self.tab, "Vào phòng chọn tướng hoặc vào trận để app tự nhận tướng, hoặc chọn tướng ở ô phía trên.", 15, muted,
                       wraplength=900).pack(expand=True)
             return
-        header = tk.Frame(self.tab, bg=bg, pady=5)
+        header = tk.Frame(self.tab, bg=bg, pady=2)
         header.pack(fill="x")
         tk.Label(header, image=app.icon(champion["icon"], 48), bg=bg).pack(side="left")
-        app.label(header, f"Cách chơi {champion['name']}", 20, bold=True, padx=12).pack(side="left")
+        play = basics.play(champion["id"], champion_pick.TIPS)
+        title = tk.Frame(header, bg=bg, padx=10)
+        title.pack(side="left")
+        app.label(title, f"Cách chơi {champion['name']}", 17, bold=True, anchor="w", pady=0).pack(fill="x")
+        if play:
+            app.label(title, f"{play['kind']}. {play['note']}", 10, muted, anchor="w", pady=0).pack(fill="x")
         if not app.champion():
             app.label(header, "Xem trước lúc chờ vào trận", 11, app.level_color["Tạm"]).pack(side="left")
-        app.label(header, "Cách chơi và thứ tự nâng do app soạn theo lối quen dùng, không phải tỉ lệ thắng", 10,
+        app.label(header, "Combo và thứ tự nâng là lối quen dùng, không phải tỉ lệ thắng", 10,
                   muted).pack(side="right")
-        self.draw_basics(champion)
+        self.draw_basics(champion, guide, play)
         body = tk.Frame(self.tab, bg=bg)
-        body.pack(fill="both", expand=True, pady=(0, 8))
+        body.pack(fill="both", expand=True)
         body.rowconfigure(0, weight=1)
         for column, draw in enumerate((self.draw_order, self.draw_skills)):
             body.columnconfigure(column, weight=1, uniform="guide")
-            box = tk.Frame(body, bg=app.colors["card"], padx=16, pady=10)
+            box = tk.Frame(body, bg=app.colors["card"], padx=16, pady=5)
             box.grid(row=0, column=column, sticky="nsew", padx=(8 * column, 0))
             box.pack_propagate(False)
             draw(box, champion, guide)
 
-    def draw_basics(self, champion):
-        """Dải trên cùng: tướng này đánh kiểu gì, bấm chiêu theo thứ tự nào, lưu ý gì."""
+    def draw_basics(self, champion, guide, play):
+        """Dải trên cùng: lưu ý khi chơi tướng này và combo cho từng tình huống."""
         app, card = self.app, self.app.colors["card"]
-        play = basics.play(champion["id"], champion_pick.TIPS)
         if not play:
             return
         box = tk.Frame(self.tab, bg=card, padx=16, pady=6)
@@ -100,18 +104,27 @@ class GuideScreen:
         left, right = tk.Frame(box, bg=card), tk.Frame(box, bg=card)
         left.grid(row=0, column=0, sticky="new")
         right.grid(row=0, column=1, sticky="new", padx=(24, 0))
-        app.label(left, f"Chơi cơ bản: {play['kind'].lower()}", 13, bold=True, anchor="w", pady=0).pack(fill="x")
-        app.wrapped(left, play["note"], 10, app.colors["muted"], pady=0)
-        self.draw_steps(right, champion["id"], play, 30)
-        app.wrapped(right, play["tip"], 11, pady=0)
+        again = next((s for _, steps in play["combos"] for s in steps if s[1:] == "2"), None)
+        app.label(left, "Chơi cơ bản" + (f" ({again} là bấm {again[0]} lần hai)" if again else ""), 12, bold=True, anchor="w",
+                  pady=0).pack(fill="x")
+        app.wrapped(left, play["tip"], 11, pady=0)
+        ranks = guide and guide["ranks"]
+        for name, steps in play["combos"]:
+            steps = basics.learned(steps, champion["id"], ranks)
+            if set(steps) <= {"A"}:
+                continue  # chưa học chiêu nào của combo này
+            row = tk.Frame(right, bg=card)
+            row.pack(fill="x")
+            app.label(row, name, 11, app.colors["muted"], width=9, anchor="w", pady=0).pack(side="left")
+            self.draw_steps(row, champion["id"], steps, 26)
 
-    def draw_steps(self, box, champion_id, play, size):
+    def draw_steps(self, box, champion_id, steps, size):
         """Thứ tự bấm chiêu: hình chiêu kèm phím, "Đánh" là một cái đánh thường."""
         app, shade = self.app, box["bg"]
         icons = {s["key"]: s["icon"] for s in app.items.skills.get(champion_id, [])}
         row = tk.Frame(box, bg=shade)
         row.pack(fill="x")
-        for n, step in enumerate(play["steps"]):
+        for n, step in enumerate(steps):
             if n:
                 app.label(row, "→" if size > 24 else "›", 9, app.colors["muted"], pady=0, padx=0).pack(side="left")
             if step == "A":
@@ -120,8 +133,7 @@ class GuideScreen:
                 continue
             if step[0] in icons and size > 24:
                 tk.Label(row, image=app.icon(icons[step[0]], size), bg=shade).pack(side="left", padx=(2, 0))
-            again = f" lần {step[1]}" if step[1:] and size > 24 else step[1:]
-            app.label(row, step[0] + again, 10, bold=True, pady=0, padx=1).pack(side="left", padx=(0, 2))
+            app.label(row, step.replace("1", ""), 10, bold=True, pady=0, padx=1).pack(side="left", padx=(0, 2))
 
     def draw_order(self, box, champion, guide):
         app = self.app
@@ -164,7 +176,7 @@ class GuideScreen:
                 tk.Label(row, text=k, bg=good if now else line if k in (order[0], "R") else card, fg=card if now else text,
                          font=(app.font, 11, "bold")).grid(row=1, column=n + 1, sticky="ew", padx=1)
 
-        app.label(box, "Theo hướng lên đồ", 12, bold=True, anchor="w").pack(fill="x", pady=(10, 2))
+        app.label(box, "Theo hướng lên đồ", 12, bold=True, anchor="w").pack(fill="x", pady=(4, 0))
         if None in guide["orders"]:
             app.wrapped(box, f"Lên đồ trâu, AD hay AP thì tướng này vẫn nâng {' → '.join(order)}.", 11)
         else:
@@ -177,15 +189,15 @@ class GuideScreen:
                 if why != seen:
                     app.wrapped(box, why[0].upper() + why[1:] + ".", 10, muted)
                 seen = why
-        if guide["notes"]:
-            return  # đang có lời nhắc quan trọng hơn, nhường chỗ
-        app.label(box, "Quy tắc chung", 12, bold=True, anchor="w").pack(fill="x", pady=(10, 2))
+        if guide["notes"] or len(guide["orders"]) > 2:
+            return  # đang có lời nhắc quan trọng hơn hoặc đã nhiều hướng đồ, nhường chỗ
+        app.label(box, "Quy tắc chung", 12, bold=True, anchor="w").pack(fill="x", pady=(4, 0))
         rule = "" if champion["id"] == "Udyr" else " R nâng ngay khi được, ở cấp 6, 11 và 16."
         app.wrapped(box, "Đầu trận học Q, W, E mỗi chiêu một điểm rồi mới dồn." + rule, 10)
 
     def draw_skills(self, box, champion, guide):
         app = self.app
-        muted, card = app.colors["muted"], app.colors["card"]
+        card = app.colors["card"]
         app.heading(box, "Nội tại và các chiêu")
         order = guide["orders"][guide["build"]] if guide else ""
         for skill in app.items.skills.get(champion["id"], []):
@@ -197,10 +209,8 @@ class GuideScreen:
             words.pack(side="left", fill="x", expand=True)
             place = f" · nâng thứ {order.index(skill['key']) + 1}" if skill["key"] in order else ""
             app.wrapped(words, f"{'Nội tại' if passive else skill['key']}: {skill['name']}{place}", 11, bold=True, pady=0)
-            text, limit = " ".join(skill["text"].split()), 130 if passive else 105
+            text = " ".join(skill["text"].split())
+            limit = 72 if skill["key"] == order[-1:] else 105  # chiêu nâng sau cùng chỉ một dòng cho vừa màn hình
             if len(text) > limit:
                 text = text[:limit].rsplit(" ", 1)[0] + "…"
             app.wrapped(words, text, 10, pady=0)
-            grows = list(dict.fromkeys(g.strip().capitalize() for g in skill.get("grows", []) if g.strip()))
-            if grows and skill["key"] == order[:1]:
-                app.wrapped(words, "Mỗi cấp tăng: " + ", ".join(grows[:4]), 10, muted, pady=0)

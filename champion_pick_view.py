@@ -293,7 +293,7 @@ class PickScreen:
                           activeforeground="white", pady=4).pack(side="left", fill="x", expand=True, padx=1)
             if card["play"]:
                 app.wrapped(box, card["play"]["kind"], 11, "#5aa9f0", bold=True)
-                app.guide.draw_steps(box, self.chosen, card["play"], 24)
+                app.guide.draw_steps(box, self.chosen, card["play"]["steps"], 24)
             if card["shift"]:
                 app.wrapped(box, card["shift"], 11, app.level_color["Tạm"], bold=True)
             for text in card["bad"]:

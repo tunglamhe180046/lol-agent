@@ -122,12 +122,21 @@ def test_suggest(guide):
 def test_basics(a, guide):
     check(set(basics.PLAYS) == set(a.champions), "mỗi tướng một cách chơi")
     check(set(basics.HELPERS) <= set(a.champions), "id tướng dựa vào đội")
-    for i, (kind, steps, tip) in basics.PLAYS.items():
+    for i, (kind, poke, fight, peel, tip) in basics.PLAYS.items():
         check(kind in basics.KINDS, f"{i}: kiểu chơi lạ {kind}")
-        check(2 <= len(steps.split()) <= 7, f"{i}: thứ tự bấm quá ngắn hoặc quá dài")
-        check(all(re.fullmatch("A|[QWER][1-3]?", s) for s in steps.split()), f"{i}: bước lạ {steps}")
+        check(3 <= len(fight.split()) <= 7 and len(poke.split()) <= 4 and len(peel.split()) <= 3, f"{i}: combo quá ngắn hoặc quá dài")
+        for steps in (poke, fight, peel):
+            keys = steps.split()
+            check(all(re.fullmatch("A|[QWER][1-3]?", s) for s in keys), f"{i}: bước lạ {steps}")
+            check(not keys or set(keys) != {"A"}, f"{i}: combo phải có chiêu")
+            for n, key in enumerate(keys):  # bấm lần hai thì phải có lần một ở trước
+                check(key[1:] in ("", "1") or key[0] + str(int(key[1]) - 1) in keys[:n], f"{i}: {key} chưa có lần trước")
         check((tip is None) == (i in P.TIPS), f"{i}: cần đúng một lời dặn")
         check(guide.cards[i]["tip"], f"{i}: thẻ chưa có lời dặn")
+    fight = basics.PLAYS["Garen"][2].split()
+    check(basics.learned(fight, "Garen", dict(Q=1, W=0, E=1, R=0)) == [s for s in fight if s not in "WR"], "bỏ chiêu chưa học")
+    check(basics.learned(fight, "Garen", None) == fight, "chưa vào trận thì hiện đủ combo")
+    check("R" in basics.learned(["Q", "R", "W"], "Nidalee", dict(Q=1, W=1, E=0, R=0)), "đổi dạng thì có sẵn từ đầu")
 
 
 def test_reading(a):
