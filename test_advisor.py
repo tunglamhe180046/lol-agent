@@ -15,6 +15,7 @@ import numpy as np
 
 import advisor as adv
 import itemization
+import skill_order
 import runlog
 import test_vision
 import vision
@@ -74,13 +75,15 @@ def test_new_augment(a):
 class FakeGame:
     """Đóng vai Live Client Data API của game với một chế độ cho trước."""
 
-    def __init__(self, mode, champion="MonkeyKing", time=60, items=(), gold=0, enemies=()):
+    def __init__(self, mode, champion="MonkeyKing", time=60, items=(), gold=0, enemies=(), ranks=None):
         def player(name, champion, team, items=(), kda=(0, 0, 0), level=11):
             return {"riotId": name, "rawChampionName": f"game_character_displayname_{champion}",
                     "team": team, "level": level, "scores": dict(zip(("kills", "deaths", "assists"), kda)),
                     "items": [{"itemID": int(i), "count": 1} for i in items]}
         body = json.dumps({
-            "gameData": {"gameMode": mode, "mapNumber": 12, "gameTime": time}, "activePlayer": {"riotId": "Tôi#VN2", "currentGold": gold},
+            "gameData": {"gameMode": mode, "mapNumber": 12, "gameTime": time}, "activePlayer": {
+                "riotId": "Tôi#VN2", "currentGold": gold,
+                **({"abilities": {k: {"abilityLevel": n} for k, n in zip("QWER", ranks)}} if ranks else {})},
             "allPlayers": [
                 player("Bạn#VN2", "Lux", "ORDER"), player("Tôi#VN2", champion, "ORDER", items),
                 *(player(f"Địch{n}#VN2", c, "CHAOS", i.split(), k)
@@ -119,7 +122,7 @@ def test_whole_flow(a):
     rows, offer = fake_screen(a, ("Goliath", "Eureka", "Tap Dancer"))
     next_rows, next_offer = fake_screen(a, ("It's Critical", "Big Brain", "Recursion"))
     screens = {"now": offer}
-    original, vision.grab = vision.grab, lambda *_: screens["now"]
+    original, vision.grab = vision.grab, lambda *_, **__: screens["now"]
     with tempfile.TemporaryDirectory() as folder:
         watcher = adv.Watcher(a, runlog.RunLog(folder))
         with FakeGame("KIWI") as watcher.api:
@@ -227,6 +230,29 @@ def test_items(a):
                                     (), no_boots=True)
     check(any(s["id"] == "3020" and s["to"] for s in sell_boots_res["sells"]),
           f"bật không lên giày khi đã có giày phải khuyên bán giày đổi món thứ 6: {sell_boots_res['sells']}")
+    # Chấm đồ đang mang, kể cả khi mua nhầm hoặc app mở lại giữa trận.
+    def bag(items, time, gold=0, level=18, champion="Brand", enemies=ARMORED):
+        with FakeGame("KIWI", champion, time=time, items=items.split(), gold=gold, enemies=enemies) as url:
+            game = adv.live_game(a, url)
+        game["me"]["level"] = level
+        found = advisor.advise(game["champion"], game["me"], game["enemies"])
+        return found, {b["id"]: b for b in found["bag"]}, {s["id"]: s for s in found["sells"]}
+    found, graded, selling = bag("3031 6653 1052 2052", 400, 500, 9)
+    check(graded["3031"]["level"] == "Không hợp" and "mua nhầm" in selling["3031"]["reason"], f"Brand mua Vô Cực Kiếm: {graded}")
+    check(graded["6653"]["level"] == "Hợp" and not found["late"], "món đúng thì chấm Hợp")
+    check("2052" not in graded and len(found["owned"]) == 3, "Bánh Quy Poro không chiếm ô đồ")
+    late = "6653 3116 3165 3135 3089 3020"
+    found, graded, selling = bag(late, 1100, 9000)
+    check(found["late"] and "3020" in selling and selling["3020"]["now"], f"cuối trận đủ 5 món thì bán giày: {selling}")
+    check(not advisor.is_boots(selling["3020"]["to"]) and selling["3020"]["to"] not in late, "đổi giày lấy món lớn chưa có")
+    check(not bag(late, 1100, 0)[2]["3020"]["now"], "chưa đủ tiền thì chưa bán giày")
+    check("3020" not in bag(late, 500, 9000, 12)[2], "giữa trận thì giữ giày")
+    check("3111" not in bag(late.replace("3020", "3111"), 1100, 9000, enemies=MAGES)[2],
+          "Giày Thủy Ngân đang khắc đội địch thì giữ")
+    for name in ("Garen", "Jinx", "Zed", "Soraka", "Ornn", "Brand"):  # đồ app tự gợi ý thì không được chê
+        plan = [b["id"] for b in advisor.advise(a.champion(name), None, ())["buys"]]
+        rated = advisor.advise(a.champion(name), {"items": plan, "gold": 0, "level": 10, "time": 300}, ())["bag"]
+        check(all(b["level"] != "Không hợp" for b in rated), f"{name}: {[(b['name'], b['level']) for b in rated]}")
     shield_enemies = [
         {"champion": a.champion("Darius"), "level": 18, "kda": (5, 2, 3), "items": ["3053", "3156"]},
         {"champion": a.champion("Jinx"), "level": 18, "kda": (4, 3, 2), "items": ["6673", "3031"]},
@@ -242,6 +268,39 @@ def test_items(a):
             ids = [b["id"] for b in advisor.advise(champion, None, enemies)["buys"]]
             check(len(ids) == len(set(ids)) == 6, f"{champion['id']}: đủ sáu món khác nhau {ids}")
             check(all(len(g & set(ids)) < 2 for g in itemization.EXCLUSIVE), f"{champion['id']}: trùng nhóm {ids}")
+
+
+def test_skill_order(a):
+    """Thứ tự nâng chiêu: tướng nào cũng có, tuân theo luật nâng của game, và tính lại khi lỡ nâng sai."""
+    items = itemization.ItemAdvisor(a)
+    check(set(a.champions) == set(skill_order.ORDERS) == set(skill_order.WHY), "thiếu hoặc thừa tướng")
+    for cid in a.champions:
+        tops = {s["key"]: s["maxrank"] for s in items.skills[cid] if s.get("maxrank")}
+        for build, order in skill_order.orders(cid).items():
+            check(sorted(order) == sorted("QWER" if cid == "Udyr" else "QWE"), f"{cid} thứ tự lạ: {order}")
+            check(build is None or build in skill_order.BUILDS, f"{cid} hướng đồ lạ: {build}")
+            steps = skill_order.plan(cid, order, 1, None, tops)["next"]
+            check(len(steps) == 18, f"{cid} {build}: chỉ có {len(steps)} bước")
+            if cid != "Udyr":
+                check(set(steps[:3]) == set("QWE"), f"{cid}: ba điểm đầu phải đủ Q W E")
+                check(all(steps[n - 1] == "R" for n in (6, 11, 16)) or cid == "Jayce", f"{cid}: R phải ở 6, 11, 16")
+    check(not [k for k in skill_order.WHY_BUILD if k[1] not in skill_order.orders(k[0])], "lý do cho hướng không có")
+
+    def plan(order, level, q, w, e, r):
+        return skill_order.plan("Lux", order, level, dict(Q=q, W=w, E=e, R=r))
+    lost = plan("EQW", 7, 1, 3, 1, 1)
+    check(lost["now"] == "E" and "lỡ nâng W" in lost["notes"][0], f"lỡ nâng W: {lost}")
+    check(plan("EQW", 6, 1, 1, 3, 0)["now"] == "R", "có R thì nâng R trước")
+    check(plan("EQW", 9, 1, 4, 1, 1)["now"] == "E" or plan("EQW", 9, 1, 4, 1, 1)["now"] == "W", "gần đầy")
+    check(plan("EQW", 7, 1, 1, 4, 1)["now"] is None, "hết điểm thì không bảo nâng ngay")
+    check(plan("EQW", 18, 5, 5, 5, 3)["next"] == [], "đầy cả rồi")
+    check(len(plan("EQW", 3, 0, 0, 0, 0)["next"]) == 18 and plan("EQW", 3, 0, 0, 0, 0)["points"] == 3, "đầu trận 3 điểm")
+    check(skill_order.direction("mage", [["Health", "Armor"], ["Health", "SpellBlock"]]) == "tank", "đi đồ trâu")
+    check(skill_order.direction("marksman", [["SpellDamage"], ["SpellDamage"]]) == "ap", "đi đồ phép")
+    with FakeGame("KIWI", "Lux", enemies=MAGES, ranks=(1, 1, 1, 0)) as url:
+        check(adv.live_game(a, url)["me"]["ranks"] == dict(Q=1, W=1, E=1, R=0), "đọc cấp chiêu từ game")
+    with FakeGame("KIWI", "Lux", enemies=MAGES) as url:
+        check(adv.live_game(a, url)["me"]["ranks"] is None, "game không báo cấp chiêu thì để trống")
 
 
 def test_cover(_):
@@ -281,7 +340,7 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     failures = 0
     instance = adv.Advisor()
-    for test in (test_rules, test_opinions, test_new_augment, test_whole_flow, test_items, test_cover, test_mcp):
+    for test in (test_rules, test_opinions, test_new_augment, test_whole_flow, test_items, test_skill_order, test_cover, test_mcp):
         test(instance)
     print("Có lỗi: " + str(failures) if failures else "Tất cả đều đạt.")
     sys.exit(bool(failures))

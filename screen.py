@@ -179,6 +179,17 @@ def list_windows(monitors=None):
     return windows
 
 
+def cursor_in(process):
+    """Vị trí con trỏ chuột bên trong cửa sổ của chương trình (x, y); None nếu ở ngoài."""
+    window = next((w for w in list_windows() if (w["process"] or "").lower() == process.lower()), None)
+    point = wintypes.POINT()
+    if window is None or not user32.GetCursorPos(ctypes.byref(point)):
+        return None
+    box = _client_box(window)
+    x, y = point.x - box["left"], point.y - box["top"]
+    return (x, y) if 0 <= x < box["width"] and 0 <= y < box["height"] else None
+
+
 def screen_info():
     monitors = list_monitors()
     return {"time": datetime.now().isoformat(timespec="seconds"),

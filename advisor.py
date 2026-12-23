@@ -18,7 +18,9 @@ import urllib.request
 
 from rapidfuzz import process
 
+import champion_pick
 import itemization
+import scoreboard
 import vision
 from augment_rules import RULES
 
@@ -106,6 +108,7 @@ class Advisor:
     def __init__(self):
         with vision.open_db() as db:
             rows = db.execute("SELECT * FROM entity WHERE kind IN ('champion', 'augment')").fetchall()
+            spells = db.execute("SELECT * FROM entity WHERE kind = 'spell' AND icon IS NOT NULL").fetchall()
             self.sold = {r["id"] for r in db.execute("SELECT id FROM entity WHERE kind = 'item'")}
         self.rules = parse_rules()
         self.champions = {r["id"]: {"id": r["id"], "name": r["name_vi"], "name_en": r["name_en"],
@@ -115,6 +118,10 @@ class Advisor:
                                    "rarity": r["rarity"], "text": r["text"], "icon": r["icon"],
                                    "key": json.loads(r["data"])["key"].removeprefix("ARAM_")}
                          for r in rows if r["kind"] == "augment"}
+        # Trên bảng điểm, lõi cường hóa kỹ năng hiện bằng chính hình của kỹ năng.
+        self.boosts = {r["id"]: {"id": r["id"], "champion": r["parent"], "icon": r["icon"], "text": r["text"],
+                                 "name": f"Cường hóa {r['id'].split('.')[-1]}: {r['name_vi'].strip()}"} for r in spells}
+        self.shown = {**self.augments, **self.boosts}
         for name, mechanics in ((c["id"], c["mechanics"]) for c in self.champions.values()):
             for trait, members in EXTRA.items():
                 mechanics[trait] = max(mechanics.get(trait, 0), name in members)
@@ -260,7 +267,12 @@ def live_game(advisor, base=LIVE_API):
                 "time": game.get("gameTime", 60),
                 "champion": champion,
                 "me": mine and {"items": mine["items"], "level": mine["level"],
-                                "gold": int(active.get("currentGold") or 0)},
+                                "gold": int(active.get("currentGold") or 0),
+                                "time": game.get("gameTime") or 0,
+                                "ranks": {k: (active.get("abilities") or {}).get(k, {}).get("abilityLevel") or 0
+                                          for k in "QWER"} if active.get("abilities") else None},
+                "allies": [p["champion"]["id"] for p in players if mine and p["champion"]
+                           and p["team"] == mine["team"]],
                 "enemies": [p for p in players if mine and p["champion"]
                             and p["team"] != mine["team"]]}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -279,6 +291,8 @@ DARK_ENOUGH = .4      # giữa màn hình tối cỡ này thì có thể là n�
 SCAN_SECONDS = 5      # dù không tối vẫn dò lại sau chừng này, phòng khi ước lượng sai
 CLOSED_SECONDS = 1.5  # không thấy thẻ lâu cỡ này thì coi như bảng đã đóng
 GAME_SECONDS = 1      # hỏi API của game thưa thôi, chế độ và tướng ít khi đổi
+HOVER_SECONDS = 5     # sau khi thấy bảng điểm, còn để ý chuột trỏ vào lõi trong ngần này giây
+LAYOUT_SECONDS = 15  # cách nhau tối thiểu giữa hai ảnh bố cục phòng chọn
 
 
 class Watcher:
@@ -286,7 +300,8 @@ class Watcher:
 
     Sự kiện trả về: ("state", {key, text}), ("champion", tướng), ("offer", {augments, cards}),
     ("closed", None) khi bảng chọn biến mất, ("nothing", None) khi đọc lại mà không thấy bảng,
-    ("advice", {...}) khi gợi ý đồ thay đổi.
+    ("advice", {...}) khi gợi ý đồ thay đổi, ("lobby", {bench, team, cards, mine, sure}) khi phòng chọn tướng đổi,
+    ("board", {players, count, unsure}) khi vừa đọc được lõi của địch trên bảng điểm (Tab).
     """
 
     def __init__(self, advisor, log=None, api=LIVE_API):
@@ -295,13 +310,20 @@ class Watcher:
         self.items = itemization.ItemAdvisor(advisor)
         self.expected = None  # "aram" hoặc "tft" nếu người dùng đã chọn game trong app
         self.no_boots = False
+        self.lobby_reader = self.board_reader = None
+        self.board_time, self.board_shot = -99, None
+        self.sure = {}  # lõi đã biết chắc tên: {(id tướng, số ô): id lõi}
+        self.known, self.known_time = {}, 0  # lõi của địch: {id tướng: [[lõi có thể] từng ô]}
         self.reset()
 
     def reset(self):
         self.notice = self.champion_id = None
         self.offer = self.pending = None
         self.last_miss = self.last_scan = self.last_seen = self.game_time = 0
-        self.game = self.advice = self.plan = None
+        self.game = self.advice = self.plan = self.lobby = None
+        self.in_lobby, self.layout_time = False, -LAYOUT_SECONDS
+        if self.lobby_reader:
+            self.lobby_reader.reset()
         self.busy = False   # đang có bảng chọn: nên xem lại sớm
         self.read_ms = None
 
@@ -314,8 +336,12 @@ class Watcher:
         game = self.game
         if game is None:
             self.offer = self.pending = self.champion_id = None
-            if fixed is None:
-                return self._state(*self._waiting())
+            waiting = self._waiting()
+            if waiting[0] in ("no_game", "client"):  # hết trận hẳn, không phải game trả lời chậm một nhịp
+                self.known, self.sure = {}, {}
+            lobby = self._lobby() if waiting[0] == "client" and self.expected != "tft" else []
+            if fixed is None or lobby:
+                return lobby + self._state(*waiting)
             game = {"mode": "MANUAL", "champion": None}  # tự khai tướng: cho đọc cả video, ảnh
         mode = game["mode"]
         if mode == "TFT" and self.expected == "aram" or mode in ARAM_MODES and self.expected == "tft":
@@ -333,17 +359,15 @@ class Watcher:
         if champion["id"] != self.champion_id:
             self.champion_id, self.offer, self.pending = champion["id"], None, None
             self.advice = None
+            if self.lobby and champion["id"] in self.lobby["team"]:  # đối chiếu để biết dòng nào là của mình
+                self._log("lobby_self", row=self.lobby["team"].index(champion["id"]), gold=self.lobby_reader.rows,
+                          guessed=self.lobby["mine"] == champion["id"])
+            self.lobby = None
             events.append(("champion", champion))
-        if game.get("me"):
-            advice = self.items.advise(champion, game["me"], game["enemies"], no_boots=self.no_boots)
-            if advice != self.advice:
-                self.advice = advice
-                events.append(("advice", advice))
-                plan = {"buy": [b["name"] for b in advice["buys"]],
-                        "sell": [[s["name"], s.get("to_name")] for s in advice["sells"]]}
-                if plan != self.plan:  # KDA, tiền đổi liên tục; chỉ ghi khi lời khuyên đổi
-                    self.plan = plan
-                    self._log("advice", champion=champion["name"], team=advice["summary"], **plan)
+        if game.get("time", 0) < self.known_time - 5:
+            self.known, self.sure = {}, {}  # đồng hồ chạy lùi: đã sang trận khác
+        self.known_time = game.get("time", 0)
+        self._advise(champion, game, events)
         if game.get("time", 60) < 1:  # màn hình tải cũng có hàng tên tướng, dễ nhầm với tên lõi
             return events + self._state("loading_match", f"Đã nhận ra {ARAM_MODES[mode]}, bạn chơi "
                                                          f"{champion['name']}. Trận đang tải.")
@@ -351,6 +375,8 @@ class Watcher:
         if frame is None:
             return events
         events += self._state("aram", f"{ARAM_MODES[mode]}: đang theo dõi cho {champion['name']}.")
+        if game.get("enemies") and self._board(frame, champion, game, events):
+            return events  # bảng điểm đang che màn hình, không có bảng chọn lõi để đọc
         now = time.monotonic()
         if not (force or self.pending or self.offer or now - self.last_scan >= SCAN_SECONDS
                 or vision.card_darkness(frame) >= DARK_ENOUGH):
@@ -390,13 +416,102 @@ class Watcher:
                            for r in self.advisor.rank(champion, augments)])
         return events + [("offer", {"augments": augments, "cards": cards})]
 
+    def _advise(self, champion, game, events):
+        """Tính lại đồ nên mua, nên bán; chỉ báo khi có gì đổi."""
+        if not game.get("me"):
+            return
+        enemies = [{**e, "augments": self.known.get(e["champion"]["id"], [])} for e in game["enemies"]]
+        advice = self.items.advise(champion, game["me"], enemies, no_boots=self.no_boots)
+        advice.update(champion=champion["id"], level=game["me"]["level"], ranks=game["me"].get("ranks"))
+        if advice == self.advice:
+            return
+        self.advice = advice
+        events.append(("advice", advice))
+        plan = {"buy": [b["name"] for b in advice["buys"]],
+                "sell": [[s["name"], s.get("to_name")] for s in advice["sells"]]}
+        if plan != self.plan:  # KDA, tiền đổi liên tục; chỉ ghi khi lời khuyên đổi
+            self.plan = plan
+            self._log("advice", champion=champion["name"], team=advice["summary"], **plan)
+
+    def _board(self, frame, champion, game, events):
+        """Người chơi đang mở bảng điểm: đọc lõi của địch rồi tính lại đồ ngay. True nếu bảng đang mở."""
+        if self.board_reader is None:
+            self.board_reader = scoreboard.BoardReader(
+                self.advisor.champions, self.advisor.augments, self.reader, self.advisor.boosts.values())
+        reader, now, before = self.board_reader, time.monotonic(), json.dumps(self.known)
+        # Đang trỏ vào một lõi còn phân vân: game hiện tên lõi ở khung giữa phía dưới.
+        point = vision.screen.cursor_in(GAME_PROCESS) if now - self.board_time < HOVER_SECONDS else None
+        spot = reader.pointed(frame, point, self.known)
+        if spot:
+            self.board_time, seen = now, self.known
+            self.sure[spot[:2]] = spot[2]
+        else:
+            seen = reader.read(frame, game.get("allies", []), [e["champion"]["id"] for e in game["enemies"]])
+            if seen is None:
+                return False
+            self.board_time = now
+            for name, slots in seen.items():
+                self.known[name] = scoreboard.merge(self.known.get(name, []), slots)
+        self._settle()
+        self.busy = True
+        if json.dumps(self.known) != before:
+            slots = [slot for name in self.known for slot in self.known[name]]
+            if not spot:
+                self.board_shot = self._save(reader.snapshot(frame), "board")
+            self._log("board", pointed=bool(spot), frame=self.board_shot, augments={name: [[self.advisor.shown[i]["name"] for i in slot] for slot in found]
+                                         for name, found in self.known.items()})
+            events.append(("board", {"players": len(seen), "count": sum(len(slot) > 0 for slot in slots),
+                                     "unsure": sum(len(slot) != 1 for slot in slots)}))
+            self._advise(champion, game, events)
+        return True
+
+    def _settle(self):
+        for name, slots in self.known.items():
+            self.known[name] = scoreboard.settle(slots, {n: i for (who, n), i in self.sure.items() if who == name})
+
+    def confirm(self, name, slot, augment_id):
+        """Người chơi tự chỉ đúng lõi trong app."""
+        if slot < len(self.known.get(name, [])):
+            self.sure[name, slot] = augment_id
+            self._settle()
+            self.advice = None  # để lượt sau tính và báo lại
+
     def _waiting(self):
         if any((w["process"] or "").lower() == GAME_PROCESS.lower()
                for w in vision.screen.list_windows()):
             return "loading", "Đã thấy cửa sổ game, đang chờ trận bắt đầu."
         if vision.screen.process_has_window(CLIENT_PROCESS):
-            return "client", "Đã thấy Liên Minh đang mở. Chờ vào trận, lúc chọn tướng chưa đọc được."
+            return "client", "Đã thấy Liên Minh đang mở. Vào phòng chọn tướng là app lọc tướng dễ cho bạn."
         return "no_game", "Chưa thấy game. Vào trận là app tự nhận."
+
+    def _lobby(self):
+        """Đọc phòng chọn trên cửa sổ client.
+
+        Chỉ lưu ảnh bố cục rất nhỏ, đã bôi đen chữ, khi còn chưa nhận ra tướng của người chơi hay đủ đội.
+        """
+        try:
+            frame = vision.grab(window=CLIENT_PROCESS)
+        except vision.screen.ScreenError:  # đang thu nhỏ hoặc bị che
+            return []
+        if self.lobby_reader is None:
+            self.lobby_reader = champion_pick.LobbyReader(self.advisor.champions, self.reader)
+        start = time.perf_counter()
+        lobby = self.lobby_reader.read(frame)
+        self.read_ms = round(1000 * (time.perf_counter() - start))
+        self.in_lobby = bool(lobby["bench"] or lobby["team"] or lobby["cards"])
+        if not self.in_lobby:
+            return []
+        now = time.monotonic()
+        if (not lobby["sure"] or len(lobby["team"]) < 5) and now - self.layout_time > LAYOUT_SECONDS:
+            self.layout_time = now
+            small = self.lobby_reader.layout(frame)
+            if small is not None:
+                self._log("lobby_layout", frame=self._save(small, "lobby"), size=list(frame.shape[1::-1]))
+        if lobby == self.lobby:
+            return []
+        self.lobby = lobby
+        self._log("lobby", **lobby, gold=self.lobby_reader.rows, read_ms=self.read_ms)
+        return [("lobby", lobby)]
 
     def _grab(self, monitor, window, events):
         try:
@@ -440,6 +555,16 @@ def watch(advisor, fixed, monitor, window, interval):
                 print("Đồ nên mua: " + " > ".join(b["name"] for b in value["buys"]), flush=True)
             elif kind == "nothing":
                 continue
+            elif kind == "board":
+                print(f"Đọc được {value['count']} lõi của địch.", flush=True)
+            elif kind == "lobby":
+                guide = champion_pick.ChampionGuide(advisor.champions, advisor.profile)
+                mine = [value["mine"]] if value["mine"] else []
+                options = value["cards"] + mine + value["bench"]
+                fits, lacking = guide.for_team(options, [i for i in value["team"] if i not in mine])
+                print("Dễ chơi: " + ", ".join(c["name"] for c in guide.suggest(options)[0]), flush=True)
+                print(f"Đội thiếu {', '.join(lacking) or 'gì đó thì chưa rõ'}: "
+                      + ", ".join(f"{c['name']} ({c['level'].lower()})" for c in fits), flush=True)
             else:
                 ranking = advisor.rank(champion, value["augments"])
                 print(f"\n[{time.strftime('%H:%M:%S')}] {show(champion, ranking)}", flush=True)

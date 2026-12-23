@@ -5,8 +5,12 @@ App Windows hỗ trợ người chơi ARAM Hỗn Loạn và TFT (Đấu Trườn
 ## Tính năng
 
 **ARAM Hỗn Loạn**
+- Chọn tướng: đọc thẻ tướng, tướng đang cầm, đội mình và hàng chờ ở phòng chọn, rồi gợi ý hai nhóm: tướng dễ cho người mới, và tướng bù phần đội đang thiếu (kể cả khó). Độ dễ chấm riêng cho ARAM (xem `aram_ease.py`), là nhận định chứ không phải tỉ lệ thắng.
 - Tự nhận tướng, đọc bảng chọn lõi bằng OCR và xếp hạng độ hợp của từng lõi.
 - Gợi ý đồ nên mua, nên bán theo đội địch, lấy từ Live Client Data API chính thức của game.
+- Chấm từng món bạn đang mang (hợp, tạm được, nên đổi), kể cả khi mua nhầm hoặc mở lại app giữa trận.
+- Mỗi lần bạn mở bảng Tab, app đọc lõi của đội địch trên bảng đó rồi tính lại đồ. Nhiều lõi dùng chung một hình: lõi nào viền vàng là còn phân vân, trỏ chuột vào nó khi mở Tab để app đọc tên, hoặc bấm vào nó trong app để chọn. Ô hiện hình kỹ năng là lõi cường hóa kỹ năng đó của tướng.
+- Tab Hướng dẫn chơi: nội tại và các chiêu của tướng, nên nâng chiêu nào trước theo hướng đồ (trâu, AD, AP), điểm kế tiếp dành cho chiêu nào tính từ cấp chiêu đang có, và cách đi tiếp khi lỡ nâng sai. Thứ tự nâng do người viết app soạn (`skill_order.py`), là cách quen dùng chứ không phải tỉ lệ thắng.
 
 **TFT (mùa 19)**
 - 5 hướng đội hình lập trước trận, độ dễ tính từ tỉ lệ cửa hàng, việc nên làm ở mốc 2-1 đến 5-1.
@@ -32,12 +36,14 @@ Chọn ARAM hoặc TFT, rồi bấm công tắc để bật. Sau mỗi bản c�
 
 ```powershell
 .venv\Scripts\python.exe test_advisor.py
+.venv\Scripts\python.exe test_pick.py
+.venv\Scripts\python.exe test_board.py
 .venv\Scripts\python.exe test_tft.py
 .venv\Scripts\python.exe test_review.py
 .venv\Scripts\python.exe test_vision.py text --screens 8
 ```
 
-Các bài thử dùng màn hình và game giả lập. Phần TFT chưa được thử với ảnh từ trận thật.
+Các bài thử dùng màn hình và game giả lập. Phần chọn tướng và phần TFT chưa được thử với ảnh từ client và trận thật.
 
 ## Nguồn dữ liệu
 

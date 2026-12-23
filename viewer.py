@@ -8,6 +8,7 @@ che game và không tự đọc lại chính nó; thêm --visible nếu muốn c
 """
 import argparse
 import queue
+import sys
 import threading
 import time
 import traceback
@@ -18,6 +19,8 @@ from tkinter import ttk
 from PIL import Image, ImageTk
 
 import advisor as adv
+import champion_pick_view
+import guide_view
 import itemization
 import runlog
 import screen
@@ -69,7 +72,6 @@ class App:
         self.log = runlog.RunLog()
         root.report_callback_exception = lambda *error: self.log.event(
             "error", where="giao diện", detail="".join(traceback.format_exception(*error))[-1500:])
-        None
         self.offer = None       # (các lõi đang chào, giờ đọc được)
         self.detected = None    # tướng nhận từ game
         self.images = {}
@@ -85,11 +87,14 @@ class App:
         self.status.pack(side="bottom", fill="x")
         self.tabs = ttk.Notebook(root)
         self.tabs.pack(fill="both", expand=True, padx=12)
-        self.main_tab, self.screen_tab, self.review_tab = (tk.Frame(self.tabs, bg=BG) for _ in range(3))
+        self.pick_tab, self.main_tab, self.guide_tab, self.screen_tab, self.review_tab = (
+            tk.Frame(self.tabs, bg=BG) for _ in range(5))
         self.tabs.add(self.main_tab, text="Trong trận")
         self.tabs.add(self.screen_tab, text="Xem màn hình")
         self.build_screen_tab()
         self.review.build(self.review_tab)
+        self.picks = champion_pick_view.PickScreen(self, self.pick_tab)
+        self.guide = guide_view.GuideScreen(self, self.guide_tab)
 
         self.show()
         root.update()
@@ -181,11 +186,14 @@ class App:
         return tk.Label(parent, text=text, bg=parent["bg"], fg=color,
                         font=(FONT, size, "bold" if bold else "normal"), **options)
 
-    def icon(self, path, size):
-        key = (path, size)
+    def icon(self, path, size, bright=False):
+        key = (path, size, bright)
         if key not in self.images:
             try:
                 image = Image.open(vision.ICONS / path).convert("RGBA").resize((size, size))
+                if bright:  # hình lõi là nét mảnh trên nền trong, thu nhỏ thì tối đi
+                    image = Image.alpha_composite(Image.new("RGBA", image.size, "#000000"), image)
+                    image = image.point(lambda v: min(255, int((v / 255) ** .55 * 255 * 1.15)))
             except (OSError, TypeError):
                 image = Image.new("RGBA", (size, size), LINE)
             self.images[key] = ImageTk.PhotoImage(image)
@@ -224,6 +232,14 @@ class App:
             self.tabs.add(self.review_tab, text="Sau trận")
         elif str(self.review_tab) in self.tabs.tabs():
             self.tabs.hide(self.review_tab)
+        if game == "aram":  # bước đầu của ARAM là chọn tướng, nên tab này đứng trước
+            self.tabs.insert(0, self.pick_tab, text="Chọn tướng")
+            self.tabs.insert(2, self.guide_tab, text="Hướng dẫn chơi", state="normal")
+            self.tabs.select(self.main_tab if self.fixed else self.pick_tab)
+        elif str(self.pick_tab) in self.tabs.tabs():
+            self.tabs.hide(self.pick_tab)
+            self.tabs.hide(self.guide_tab)
+            self.tabs.select(self.main_tab)
         self.detected = self.offer = self.advice = None
         self.manual_me_items = self.manual_enemies = None
         self.offer_open = False
@@ -301,6 +317,7 @@ class App:
 
     def work(self):
         watcher, was_on = None, False
+        self.watcher = None
         while not self.closing.is_set():
             if not self.power.is_set():
                 was_on = False
@@ -311,7 +328,7 @@ class App:
             try:
                 if watcher is None:
                     adv.lower_priority()
-                    watcher = adv.Watcher(self.advisor, self.log)
+                    watcher = self.watcher = adv.Watcher(self.advisor, self.log)
                 if not was_on:
                     watcher.reset()
                     was_on = True
@@ -335,10 +352,20 @@ class App:
                     self.events.put(event)
             busy = watcher and watcher.busy
             idle = watcher and watcher.notice and watcher.notice[0] in ("no_game", "client", "loading")
-            self.wake.wait(.4 if busy else 3 if idle else .3)
+            picking = idle and watcher.in_lobby  # phòng chọn đổi nhanh nên xem dày hơn
+            self.wake.wait(.4 if busy else 1 if picking else 3 if idle else .2)
             self.wake.clear()
 
     def poll(self):
+        """Nhịp cập nhật giao diện. Một lỗi vẽ chỉ được ghi lại, không được làm dừng nhịp này."""
+        try:
+            self.take_events()
+        except Exception:
+            self.root.report_callback_exception(*sys.exc_info())
+        finally:
+            self.root.after(150, self.poll)
+
+    def take_events(self):
         while not self.events.empty():
             kind, value = self.events.get()
             if kind == "review":  # đọc ảnh sau trận, chạy được cả khi công tắc tắt
@@ -367,12 +394,18 @@ class App:
                     self.manual_me_items = self.manual_enemies = None
                     self.offer_open = False  # hết trận
                     self.show()
+            elif kind == "lobby":  # đang ở phòng chọn tướng
+                if not self.picks.options():
+                    self.tabs.select(self.pick_tab)
+                self.picks.receive(value)
             elif kind == "champion":  # trận mới hoặc đổi tướng: bỏ các lõi cũ
                 self.offer = self.advice = None
                 self.manual_me_items = self.manual_enemies = None
                 self.offer_open = False
                 if not self.fixed:
                     self.detected = value
+                self.picks.clear()  # đã vào trận, phòng chọn vừa rồi không còn dùng
+                self.tabs.select(self.main_tab)
                 self.show()
             elif kind == "offer":
                 self.offer, self.offer_open = (value, time.strftime("%H:%M:%S")), True
@@ -381,6 +414,12 @@ class App:
             elif kind == "closed":  # chọn xong lõi: chuyển sang hướng dẫn lên đồ
                 self.offer_open = False
                 self.show()
+            elif kind == "board":  # vừa đọc bảng điểm: vẽ ngay, không chờ nhịp
+                self.state_text = (f"{time.strftime('%H:%M:%S')}: đã đọc bảng Tab, biết {value['count']} lõi của địch"
+                                   + (f", {value['unsure']} lõi còn phân vân (trỏ chuột vào lõi đó khi mở Tab)"
+                                      if value["unsure"] else "") + ". Đồ đã tính lại.")
+                self.status.config(text=self.state_text)
+                self.drawn = 0
             elif kind == "advice":
                 first = self.advice is None
                 self.advice, self.stale = value, True
@@ -393,12 +432,12 @@ class App:
         # KDA và tiền đổi từng giây; vẽ lại thưa thôi để màn hình không nháy.
         if self.stale and not self.offer_open and time.monotonic() - self.drawn > REDRAW_SECONDS:
             self.show()
-        self.root.after(150, self.poll)
 
     # ---- Tab trong trận: bảng chọn lõi, chọn xong thì tới hướng dẫn lên đồ ----
 
     def show(self):
         self.stale, self.drawn = False, time.monotonic()
+        self.guide.show()
         for child in self.main_tab.winfo_children():
             child.destroy()
         if self.game is None:
@@ -449,19 +488,20 @@ class App:
         if not advice or not advice.get("team"):
             return ()
         return [{"champion": self.advisor.champions[e["id"]], "level": e["level"],
-                 "kda": e["kda"], "items": list(e["items"])}
+                 "kda": e["kda"], "items": list(e["items"]), "augments": e.get("augments", [])}
                 for e in advice["team"]["enemies"] if e["id"] in self.advisor.champions]
 
     def current_advice(self, champion):
         if self.manual_me_items is None and self.manual_enemies is None and self.advice:
             if self.advice.get("no_boots") == self.no_boots_flag:
                 return self.advice
-            me = {"items": self.advice["owned"], "gold": None, "level": 18}
+            me = {"items": self.advice["owned"], "gold": None, "level": 18, "late": self.advice["late"]}
             return self.items.advise(champion, me, self._enemies_from_advice(self.advice),
                                      no_boots=self.no_boots_flag)
         me_items = (self.manual_me_items if self.manual_me_items is not None
                     else (self.advice["owned"] if self.advice else []))
-        me = {"items": me_items, "gold": None, "level": 18} if me_items else None
+        me = {"items": me_items, "gold": None, "level": 18,
+              "late": bool(self.advice and self.advice["late"])} if me_items else None
         enemies = (self.manual_enemies if self.manual_enemies is not None
                    else self._enemies_from_advice(self.advice))
         return self.items.advise(champion, me, enemies, no_boots=self.no_boots_flag)
@@ -662,11 +702,14 @@ class App:
                       cursor="hand2", font=(FONT, 10), padx=8, pady=2).pack(side="right", padx=(8, 0))
             note = "Đồ đã chỉnh tay — đã tính lại theo lựa chọn của bạn"
         elif advice["team"]:
-            note = "Đồ gợi ý theo đội địch hiện tại"
+            note = ("Cuối trận: ưu tiên đồ khắc chế đội địch" if advice["late"] else
+                    "Đồ gợi ý theo đội địch hiện tại")
         else:
             note = "Chưa vào trận: đồ thường dùng của tướng"
         self.label(header, note, 11, LEVEL_COLOR["Tạm"] if manual else MUTED).pack(side="right")
-        self.show_best_augments(champion)  # đặt trước để luôn giữ được chỗ ở đáy
+        if not advice["late"]:  # cuối trận đã chọn hết lõi, nhường chỗ cho đồ
+            self.show_best_augments(champion)  # đặt trước để luôn giữ được chỗ ở đáy
+        self.draw_owned(advice)
         body = tk.Frame(self.main_tab, bg=BG)
         body.pack(fill="both", expand=True)
         body.rowconfigure(0, weight=1)
@@ -679,6 +722,40 @@ class App:
             box.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 8, 0))
             box.pack_propagate(False)
             draw(box)
+
+    def draw_owned(self, advice):
+        """Hàng đồ người chơi đang mang, mỗi món kèm nhận xét có hợp với trận này không."""
+        bag = advice["bag"]
+        if not advice["team"] and not bag:
+            return  # ngoài trận thì chưa có đồ
+        row = tk.Frame(self.main_tab, bg=CARD, padx=12, pady=5)
+        row.pack(fill="x", pady=(0, 8))
+        title = tk.Frame(row, bg=CARD)
+        title.grid(row=0, column=0, sticky="w", padx=(0, 12))
+        self.label(title, "Đồ của bạn", 13, bold=True, anchor="w", pady=0).pack(fill="x")
+        self.label(title, f"{len(bag)}/{itemization.FULL_SLOTS} ô", 9, MUTED, anchor="w", pady=0).pack(fill="x")
+        if not bag:
+            self.label(row, "Chưa mua món nào", 11, MUTED).grid(row=0, column=1, sticky="w")
+        colors = {"Hợp": LEVEL_COLOR["Rất hợp"], "Tạm": LEVEL_COLOR["Tạm"], "Không hợp": LEVEL_COLOR["Không hợp"]}
+        for column in range(1, max(len(bag), itemization.FULL_SLOTS) + 1):
+            row.columnconfigure(column, weight=1, uniform="owned")
+        for column, item in enumerate(bag, 1):
+            cell = tk.Frame(row, bg=CARD)
+            cell.grid(row=0, column=column, sticky="ew", padx=(0, 6))
+            tk.Label(cell, image=self.icon(self.items.items[item["id"]]["icon"], 34), bg=CARD).pack(side="left")
+            words = tk.Frame(cell, bg=CARD, padx=5)
+            words.pack(side="left", fill="x", expand=True)
+            name = item["name"] if len(item["name"]) <= 17 else item["name"][:16].rstrip() + "…"
+            verdict = {"Hợp": "Hợp", "Tạm": "Tạm được", "Không hợp": "Không hợp"}[item["level"]]
+            if item["sell"]:
+                verdict = "Mua nhầm, nên đổi" if item["level"] == "Không hợp" else "Nên đổi"
+            self.label(words, name, 9, anchor="w", pady=0).pack(fill="x")
+            self.label(words, verdict, 9, colors["Không hợp"] if item["sell"] else colors[item["level"]],
+                       bold=item["sell"], anchor="w", pady=0).pack(fill="x")
+            text = f"{item['name']}: {item['why']}"
+            for widget in (cell, *cell.winfo_children(), *words.winfo_children()):  # rê chuột để xem lý do
+                widget.bind("<Enter>", lambda _, text=text: self.status.config(text=text))
+                widget.bind("<Leave>", lambda _: self.status.config(text=self.state_text or OFF_TEXT))
 
     def heading(self, box, text):
         self.label(box, text, 14, bold=True, anchor="w").pack(fill="x", pady=(0, 4))
@@ -702,7 +779,8 @@ class App:
                        activebackground=CARD, activeforeground=TEXT, cursor="hand2",
                        font=(FONT, 9)).pack(side="right", padx=(0, 6))
         if not advice["buys"]:
-            self.wrapped(box, "Đã đủ đồ.", 12, MUTED)
+            self.wrapped(box, "Hết ô trống, giờ chỉ còn đổi món bên dưới." if advice["sells"] else
+                         "Đã đủ đồ, không cần đổi gì.", 12, MUTED)
         for number, buy in enumerate(advice["buys"], 1):
             line = tk.Frame(box, bg=CARD)
             line.pack(fill="x", pady=1)
@@ -717,7 +795,8 @@ class App:
                        bold=number == 1, anchor="w", pady=0).pack(fill="x")
             if buy["note"]:
                 self.wrapped(words, buy["note"], 10, LEVEL_COLOR["Rất hợp"], pady=0)
-            self.wrapped(words, buy["reasons"][0], 9, MUTED, pady=0)
+            if buy["reasons"]:
+                self.wrapped(words, buy["reasons"][0], 9, MUTED, pady=0)
         if advice.get("extra"):
             extra = advice["extra"]
             tk.Frame(box, bg=LINE, height=1).pack(fill="x", pady=(4, 2))
@@ -731,12 +810,14 @@ class App:
             words = tk.Frame(line, bg=CARD, padx=8)
             words.pack(side="left", fill="x", expand=True)
             self.label(words, f"+ {extra['name']}", 10, anchor="w", pady=0).pack(fill="x")
-            self.wrapped(words, extra["reasons"][0], 9, MUTED, pady=0)
+            if extra["reasons"]:
+                self.wrapped(words, extra["reasons"][0], 9, MUTED, pady=0)
         if advice["sells"]:
             self.heading(box, "Bán, đổi")
         for sell in advice["sells"]:
             now = sell["now"]
-            when = "Bán ngay" if now else "Khi hết ô"
+            when = ("Đổi ngay" if sell["to"] else "Bán ngay") if now else (
+                f"Thêm {sell['short']} vàng" if sell.get("short") else "Khi hết ô")
             target = f" → {sell['to_name']}" if sell["to"] else ""
             self.wrapped(box, f"{when}: {sell['name']}{target} (được {sell['gain']} vàng)", 11,
                          LEVEL_COLOR["Không hợp"] if now else LEVEL_COLOR["Tạm"])
@@ -753,8 +834,11 @@ class App:
             self.wrapped(box, "Vào trận là app tự lấy tướng, KDA và đồ của đội địch, "
                               "hoặc bấm 'Sửa đồ địch' để nhập tay và tính lại hướng lên đồ.", 12, MUTED)
             return
-        for text in advice["summary"]:
+        facts = advice["summary"]
+        for text in [*facts[:2], " · ".join(facts[2:])] if len(facts) > 2 else facts:
             self.wrapped(box, text, 10, pady=0)
+        if not any(e.get("augments") for e in advice["team"]["enemies"]):
+            self.wrapped(box, "Mở bảng Tab nửa giây để app đọc lõi của địch.", 10, LEVEL_COLOR["Tạm"], pady=0)
         tk.Frame(box, bg=LINE, height=1).pack(fill="x", pady=6)
         for number, enemy in enumerate(advice["team"]["enemies"]):
             line = tk.Frame(box, bg=CARD)
@@ -763,9 +847,7 @@ class App:
             words = tk.Frame(line, bg=CARD, padx=8)
             words.pack(side="left", fill="x", expand=True)
             traits = ["phép" if enemy["magic"] >= .6 else "vật lý" if enemy["magic"] <= .4 else "lẫn"]
-            traits += [name for key, name in (("tank", "trâu"), ("healer", "hồi máu"),
-                                              ("shielder", "lá chắn"), ("crit", "chí mạng"),
-                                              ("cc", "khống chế")) if enemy[key]]
+            traits += ["trâu"] * enemy["tank"]  # hồi máu, lá chắn, chí mạng đã có ở phần tóm tắt phía trên
             kda = "/".join(map(str, enemy["kda"]))
             top = tk.Frame(words, bg=CARD)
             top.pack(fill="x")
@@ -774,11 +856,50 @@ class App:
                          bg=CARD).pack(side="right", padx=(2, 0))
             self.label(top, f"{enemy['name']} {enemy['level']} · {kda}", 10, anchor="w", pady=0,
                        bold=number == 0).pack(side="left")
-            self.wrapped(words, ("Nguy hiểm nhất: " if number == 0 else "") + ", ".join(traits), 9,
+            low = tk.Frame(words, bg=CARD)
+            low.pack(fill="x")
+            for slot in reversed(range(len(enemy.get("augments", [])))):
+                self.enemy_augment(low, enemy, slot)
+            self.wrapped(low, ("Nguy hiểm nhất: " if number == 0 else "") + ", ".join(traits), 9,
                          LEVEL_COLOR["Không hợp"] if number == 0 else MUTED, pady=0)
+
+    def enemy_augment(self, row, enemy, slot):
+        """Icon một lõi của địch; viền vàng là còn phân vân giữa vài lõi trông giống nhau, bấm vào để chọn."""
+        choices = [self.advisor.shown[i] for i in enemy["augments"][slot]]
+        if not choices:
+            icon = self.label(row, "?", 9, "#e8b94a", bold=True, pady=0)
+            icon.pack(side="right", padx=(2, 0), anchor="n")
+            text = f"{enemy['name']}: có một lõi app chưa nhận ra. Mở Tab rồi trỏ chuột vào lõi đó."
+            icon.bind("<Enter>", lambda _: self.status.config(text=text))
+            icon.bind("<Leave>", lambda _: self.status.config(text=self.state_text or OFF_TEXT))
+            return
+        unsure = len(choices) > 1
+        icon = tk.Label(row, image=self.icon(choices[0]["icon"], 20, bright="champion" not in choices[0]), bg=BG, highlightthickness=1,
+                        highlightbackground="#e8b94a" if unsure else CARD)
+        icon.pack(side="right", padx=(2, 0), anchor="n")
+        text = f"{enemy['name']}: " + " hoặc ".join(c["name"] for c in choices) + (
+            ". Bấm để chọn đúng lõi." if unsure else "")
+        icon.bind("<Enter>", lambda _: self.status.config(text=text))
+        icon.bind("<Leave>", lambda _: self.status.config(text=self.state_text or OFF_TEXT))
+        if unsure:
+            icon.config(cursor="hand2")
+            menu = tk.Menu(icon, tearoff=0, bg=CARD, fg=TEXT, font=(FONT, 11))
+            for choice in choices:
+                menu.add_command(label=choice["name"], command=lambda i=choice["id"]: self.confirm_augment(
+                    enemy["id"], slot, i))
+            icon.bind("<Button-1>", lambda e: menu.tk_popup(e.x_root, e.y_root))
+
+    def confirm_augment(self, champion_id, slot, augment_id):
+        if self.watcher:
+            self.watcher.confirm(champion_id, slot, augment_id)
+            self.drawn = 0
+            self.wake.set()
 
     def draw_skills(self, box, champion):
         self.heading(box, "Nội tại và kỹ năng")
+        guide = self.guide.advise(champion)
+        if guide:  # chi tiết ở tab Hướng dẫn chơi
+            self.wrapped(box, self.guide.step(guide), 12, LEVEL_COLOR["Rất hợp"], bold=True)
         for skill in self.items.skills.get(champion["id"], []):
             passive = skill["key"] == "P"
             line = tk.Frame(box, bg=CARD)
@@ -788,7 +909,7 @@ class App:
             words.pack(side="left", fill="x", expand=True)
             self.wrapped(words, f"{'Nội tại' if passive else skill['key']}: {skill['name']}",
                          11 if passive else 10, bold=passive)
-            limit = 230 if passive else 65
+            limit = 190 if passive else 65
             text = " ".join(skill["text"].split())
             if len(text) > limit:
                 text = text[:limit].rsplit(" ", 1)[0] + "…"

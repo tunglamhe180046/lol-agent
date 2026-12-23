@@ -163,6 +163,15 @@ def recommended_items(champion_id, items):
     return None, []
 
 
+def play_style(key):
+    """Độ khó (1-3), vai trò và lối chơi Riot ghi cho tướng trong client."""
+    try:
+        x = fetch_json(f"{CDRAGON}/plugins/rcp-be-lol-game-data/global/default/v1/champions/{key}.json")
+    except OSError:
+        return None  # tướng quá mới: phần chọn tướng tự dùng số của Data Dragon
+    return {"difficulty": x["tacticalInfo"]["difficulty"], "roles": x["roles"], "style": x["playstyleInfo"]}
+
+
 def league(version):
     base = f"{DDRAGON}/cdn/{version}"
     vi = fetch_json(f"{base}/data/vi_VN/championFull.json")["data"]
@@ -170,12 +179,13 @@ def league(version):
     items = fetch_json(f"{base}/data/vi_VN/item.json")["data"]
     with ThreadPoolExecutor(12) as pool:
         builds = dict(zip(vi, pool.map(lambda key: recommended_items(key, items), vi)))
+        play = dict(zip(vi, pool.map(lambda key: play_style(vi[key]["key"]), vi)))
     for key, c in vi.items():
         yield dict(kind="champion", id=key, name_vi=c["name"], name_en=en[key]["name"],
                    text=clean(c["lore"]), url=f"{base}/img/champion/{c['image']['full']}",
                    data={"mechanics": mechanics(en[key]), "build_source": builds[key][0],
                          "build": builds[key][1],
-                         "partype_en": en[key]["partype"],
+                         "partype_en": en[key]["partype"], "play": play[key],
                          **{k: c[k] for k in ("key", "title", "tags", "info", "stats", "partype",
                                               "allytips", "enemytips")}})
         abilities = [("P", c["passive"], en[key]["passive"], "passive")]
@@ -185,7 +195,8 @@ def league(version):
             yield dict(kind="spell", id=f"{key}.{slot}", parent=key, name_vi=s["name"],
                        name_en=e["name"], text=clean(s["description"]),
                        url=f"{base}/img/{folder}/{s['image']['full']}",
-                       data={k: s[k] for k in ("cooldownBurn", "costBurn", "rangeBurn") if k in s})
+                       data={**{k: s[k] for k in ("cooldownBurn", "costBurn", "rangeBurn", "maxrank") if k in s},
+                             "grows": [clean(x) for x in (s.get("leveltip") or {}).get("label", []) if "@" not in x]})
 
     en = fetch_json(f"{base}/data/en_US/item.json")["data"]
     for key, i in items.items():

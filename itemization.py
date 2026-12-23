@@ -4,6 +4,7 @@
 Giáp và kháng phép của địch là ƯỚC TÍNH từ chỉ số gốc theo cấp cộng đồ, chưa tính ngọc, lõi, chiêu.
 """
 import json
+import re
 from collections import Counter
 
 import vision
@@ -13,7 +14,19 @@ TRANSFORMED = {"3042": "3004", "3040": "3003", "3121": "3119"}
 FINISHED_GOLD = 2000
 FULL_SLOTS = 6
 SWAP_MARGIN = 14  # món mới phải hơn món cũ rõ rệt mới đáng bán đi mua lại
+LATE_MARGIN = 10  # cuối trận nhiều tiền, ít thời gian: đổi món mạnh tay hơn
+LATE_SECONDS = 15 * 60  # ARAM thường ngã ngũ quanh phút 15-20
+LATE_LEVEL, LATE_ITEMS = 16, 4
 NO_BOOTS = {"Cassiopeia"}
+SNACKS = {"2052"}  # Bánh Quy Poro: kho không ghi nhãn cho món này
+# Chỉ số mà mỗi lối chơi cần; món không có chỉ số nào trong đây coi như mua nhầm.
+WANTED = {"mage": {"SpellDamage"}, "enchanter": {"SpellDamage", "ManaRegen"},
+          "marksman": {"Damage", "AttackSpeed", "CriticalStrike"}, "assassin": {"Damage"},
+          "fighter": {"Damage", "AttackSpeed", "Health"}, "tank": {"Health", "Armor", "SpellBlock"}}
+WANTED_NAME = {"mage": "sức mạnh phép thuật", "enchanter": "sức mạnh phép thuật hoặc hồi máu",
+               "marksman": "sát thương vật lý hoặc tốc độ đánh", "assassin": "sát thương vật lý",
+               "fighter": "sát thương vật lý hoặc máu", "tank": "máu, giáp hoặc kháng phép"}
+WRONG_VALUE, UNUSUAL_VALUE, GOOD_VALUE = 10, 42, 48
 ENCHANTERS = set("Bard Ivern Janna Karma Lulu Milio Nami Rakan Renata Seraphine Sona Soraka "
                  "Yuumi".split())
 
@@ -66,6 +79,23 @@ SHIELDERS = set("Diana Ivern Janna Karma KSante Lulu Lux Milio Mordekaiser Nauti
                 "Rumble Seraphine Sett Shen Sion Skarner Sona TahmKench Udyr Yasuo Yone".split())
 HARD_CC = .6
 
+# Lõi của địch làm họ mạnh thêm ở đâu, dò từ mô tả tiếng Việt của lõi. Chỉ là ước lượng.
+EFFECTS = {
+    "heal": r"hồi( lại| cho bạn)?[^.]{0,25} máu|hồi máu|hút máu",
+    "shield": r"lá chắn|giáp ảo",
+    "crit": r"chí mạng",
+    "attack": r"tốc độ đánh|khi đánh trúng|đòn đánh",
+    "hp": r"\d+%? ?(\(\(\?\)\) )?máu\b(?! đã mất| hiện tại)|máu tối đa của bạn|máu cộng thêm",
+    "armor": r"(nhận|tăng|thêm)[^.]{0,40}\bgiáp\b(?! ảo)",
+    "mr": r"(nhận|tăng|thêm)[^.]{0,40}kháng phép",
+    "magic": r"sát thương phép|sức mạnh phép thuật|smpt",
+    "physical": r"sát thương vật lý|sức mạnh công kích|smck",
+    "cc": r"choáng|hất tung|trói|khiêu khích|hoảng sợ|hóa đá|câm lặng",
+}
+EFFECT_NAMES = {"heal": "hồi máu", "shield": "lá chắn", "crit": "chí mạng", "attack": "đánh thường", "hp": "thêm máu",
+                "armor": "thêm giáp", "mr": "thêm kháng phép", "magic": "sát thương phép",
+                "physical": "sát thương vật lý", "cc": "khống chế"}
+
 REASONS = {
     "heal": "giảm hồi máu của {healers}",
     "shield": "phá lá chắn của {shielders}",
@@ -104,9 +134,22 @@ class ItemAdvisor:
         for r in spells:
             self.skills.setdefault(r["parent"], []).append(
                 {"key": r["id"].rsplit(".", 1)[-1], "name": r["name_vi"], "icon": r["icon"],
-                 "text": r["text"] or ""})
+                 "text": r["text"] or "", **json.loads(r["data"] or "{}")})
         for skills in self.skills.values():
             skills.sort(key=lambda s: "PQWER".find(s["key"][0]))
+
+    # ---- Lõi của địch ----
+
+    def effects(self, candidates):
+        """Tác dụng chung của các lõi có thể (nhiều lõi dùng chung một hình thì chỉ lấy phần giống nhau)."""
+        found = None
+        for augment_id in candidates:
+            if augment_id not in self.advisor.augments:
+                return set()  # lõi cường hóa kỹ năng: sức mạnh của kỹ năng đã tính theo tướng
+            text = (self.advisor.augments[augment_id]["text"] or "").lower()
+            mine = {name for name, pattern in EFFECTS.items() if re.search(pattern, text)}
+            found = mine if found is None else found & mine
+        return found or set()
 
     # ---- Phân loại ----
 
@@ -170,22 +213,27 @@ class ItemAdvisor:
         item_ids = {i["id"] for i in items}
         shield_count = len(item_ids & SHIELD_ITEMS)
         heal_count = len(item_ids & HEAL_ITEMS)
+        # Lõi chỉ lộ ra trên bảng điểm (Tab) nên có thể chưa biết; chưa biết thì coi như không có.
+        known = player.get("augments") or []
+        boost = Counter(e for candidates in known for e in self.effects(candidates))
+        magic = clip(magic + .08 * (boost["magic"] - boost["physical"]))
         lifesteal_count = len([t for t in tags if t in ("LifeSteal", "SpellVamp")])
         has_lifesteal = bool(lifesteal_count) or bonus.get("PercentLifeStealMod", 0) > 0
         return {
             "id": champion["id"], "name": champion["name"], "icon": champion["icon"], "level": level,
             "kda": player["kda"], "items": [i["id"] for i in items], "worth": worth, "magic": magic,
-            "armor": stats["armor"] + stats["armorperlevel"] * growth + bonus["FlatArmorMod"],
-            "mr": stats["spellblock"] + stats["spellblockperlevel"] * growth + bonus["FlatSpellBlockMod"],
-            "hp": stats["hp"] + stats["hpperlevel"] * growth + bonus["FlatHPPoolMod"],
-            "bonus_hp": bonus["FlatHPPoolMod"],
-            "healer": champion["id"] in HEALERS or has_lifesteal or heal_count > 0,
-            "heal": (champion["id"] in HEALERS) + .4 * lifesteal_count + .35 * heal_count,
-            "shielder": champion["id"] in SHIELDERS or shield_count > 0,
-            "shield": (champion["id"] in SHIELDERS) + .75 * shield_count,
-            "crit": tags.count("CriticalStrike") >= 1,
-            "attack": "AttackSpeed" in tags or "CriticalStrike" in tags or profile["attack"] >= .6,
-            "cc": champion["mechanics"]["cc"] >= HARD_CC,
+            "augments": known, "boost": sorted(boost),
+            "armor": stats["armor"] + stats["armorperlevel"] * growth + bonus["FlatArmorMod"] + 20 * boost["armor"],
+            "mr": stats["spellblock"] + stats["spellblockperlevel"] * growth + bonus["FlatSpellBlockMod"] + 20 * boost["mr"],
+            "hp": stats["hp"] + stats["hpperlevel"] * growth + bonus["FlatHPPoolMod"] + 400 * boost["hp"],
+            "bonus_hp": bonus["FlatHPPoolMod"] + 400 * boost["hp"],
+            "healer": champion["id"] in HEALERS or has_lifesteal or heal_count > 0 or boost["heal"] > 0,
+            "heal": (champion["id"] in HEALERS) + .4 * lifesteal_count + .35 * heal_count + .35 * boost["heal"],
+            "shielder": champion["id"] in SHIELDERS or shield_count > 0 or boost["shield"] > 0,
+            "shield": (champion["id"] in SHIELDERS) + .75 * shield_count + .5 * boost["shield"],
+            "crit": tags.count("CriticalStrike") >= 1 or boost["crit"] > 0,
+            "attack": "AttackSpeed" in tags or "CriticalStrike" in tags or profile["attack"] >= .6 or boost["attack"] >= 2,
+            "cc": champion["mechanics"]["cc"] >= HARD_CC or boost["cc"] > 0,
             "tank": bonus["FlatHPPoolMod"] >= 1000 or profile["tank"] >= .75,
             # Ai nhiều mạng, nhiều đồ thì gây phần lớn sát thương.
             "threat": 1 + worth / 4000 + max(player["kda"][0] - player["kda"][1], -3) * .1,
@@ -236,8 +284,9 @@ class ItemAdvisor:
 
     # ---- Chọn đồ ----
 
-    def scores(self, champion, style, team):
-        """{món: (điểm, [lý do])} cho mọi món đáng cân nhắc."""
+    def scores(self, champion, style, team, late=False):
+        """{món: (điểm, [lý do])} cho mọi món đáng cân nhắc. Cuối trận thì đồ khắc chế nặng điểm hơn."""
+        weight = 50 if late else 38
         scores = {}
         groups, _ = self.advisor.shopping(champion)
         for position, group in enumerate(groups):
@@ -255,7 +304,7 @@ class ItemAdvisor:
             for role in roles:
                 need = team["needs"][role]
                 if need >= .4:
-                    entry[0] += 38 * need / (1 if role == roles[0] else 2)
+                    entry[0] += weight * need / (1 if role == roles[0] else 2)
                     entry[1] = [REASONS[role].format(**team["facts"])] + [
                         r for r in entry[1] if r != "hợp lối chơi"]
             if roles and all(team["needs"][r] < .2 for r in roles):
@@ -311,10 +360,13 @@ class ItemAdvisor:
         team = self.analyse(enemies)
         gold = me["gold"] if me else None
         owned = [TRANSFORMED.get(i, i) for i in (me["items"] if me else [])]
-        owned = [i for i in owned if i in self.items]
+        owned = [i for i in owned if i in self.items and self.takes_slot(i)]
         style = self.style(champion, owned)
-        scores = self.scores(champion, style, team)
         finished = [i for i in owned if self.is_finished(i)]
+        late = bool(me) and (me.get("late") or (me.get("time") or 0) >= LATE_SECONDS
+                             or me.get("time") is not None and me["level"] >= LATE_LEVEL
+                             and len(finished) >= LATE_ITEMS)
+        scores = self.scores(champion, style, team, late)
         boots = next((i for i in owned if self.is_boots(i) and i != "1001"), None)
         parts = Counter(i for i in owned if i not in finished and i != boots)
 
@@ -325,7 +377,8 @@ class ItemAdvisor:
             total = self.items[item_id]["gold"]["total"]
             return scores[item_id][0] + 25 * (1 - self.missing(item_id, Counter(parts)) / total)
 
-        wants_boots = not no_boots and not boots and champion["id"] not in NO_BOOTS
+        wants_boots = (not no_boots and not boots and champion["id"] not in NO_BOOTS
+                       and not (late and len(finished) >= LATE_ITEMS))  # gần hết trận thì lấy món lớn
         room = FULL_SLOTS - len(finished) - bool(boots) - wants_boots
         ranked = sorted(scores, key=order, reverse=True)
         picked = []
@@ -367,13 +420,67 @@ class ItemAdvisor:
             if alt_id:
                 extra, _ = make_entry(alt_id, scores[alt_id][1], Counter(parts), gold)
 
-        return {"style": style, "team": team, "summary": self.summary(team) if team else [],
+        sells = self.sells(champion, style, owned, finished, picked, scores, clash, team, boots, no_boots, late, gold)
+        return {"style": style, "team": team, "late": late,
+                "bag": self.grade(champion, style, owned, scores, team, boots, buys, sells), "summary": self.summary(team) if team else [],
                 "buys": buys, "extra": extra, "no_boots": no_boots,
-                "sells": self.sells(owned, finished, picked, scores, clash, team, boots, no_boots),
+                "sells": sells,
                 "owned": owned, "full": len(owned) >= FULL_SLOTS}
 
-    def sells(self, owned, finished, picked, scores, clash, team, boots=None, no_boots=False):
-        """Món nên bán: đồ khởi đầu khi hết ô, và món đã mất tác dụng trước đội địch này."""
+    def takes_slot(self, item_id):
+        """Bánh Poro, mắt cắm và đồ dùng một lần không tính vào sáu ô đồ."""
+        return item_id not in SNACKS and not {"Consumable", "Trinket"} & set(self.items[item_id]["tags"])
+
+    def value(self, item_id, style, scores):
+        """(điểm, lý do) của một món đang mang, kể cả món nằm ngoài danh sách gợi ý."""
+        if item_id in scores:
+            value, why = scores[item_id]
+            return value, why[0] if why else "không có gì nổi bật trước đội địch này"
+        if not WANTED[style] & set(self.items[item_id]["tags"]):
+            return WRONG_VALUE, f"mua nhầm: không cho {WANTED_NAME[style]}, thứ tướng này cần"
+        return UNUSUAL_VALUE, "dùng được, nhưng không nằm trong bộ đồ thường dùng"
+
+    def grade(self, champion, style, owned, scores, team, boots, buys, sells):
+        """Chấm từng món đang mang: [{id, name, level, why}], level là Hợp / Tạm / Không hợp."""
+        selling, out = {s["id"]: s for s in sells}, []
+        # Tướng ít dữ liệu đồ thì điểm nào cũng thấp, nên món nằm trong nhóm đầu của trận này cũng là hợp.
+        top = sorted(scores, key=lambda i: -scores[i][0])[:5]
+        for item_id in owned:
+            level, why = "Tạm", ""
+            if self.is_boots(item_id):
+                best, reason = self.boots(champion, style, team)
+                if item_id == "1001":
+                    why = f"nâng thành {self.items[best]['name']}"
+                elif item_id == best or not team or reason[0].startswith("giày thường"):
+                    level, why = "Hợp", "giày hợp với trận này"
+                else:
+                    why = f"{self.items[best]['name']} hợp hơn: {reason[0]}"
+            elif self.is_finished(item_id):
+                value, why = self.value(item_id, style, scores)
+                level = "Hợp" if value >= GOOD_VALUE or item_id in top else "Tạm" if value > WRONG_VALUE + 10 else "Không hợp"
+            elif self.is_starter(item_id):
+                why = "đồ khởi đầu, bán khi hết ô"
+            else:
+                target = next((b["name"] for b in buys if self.builds_into(item_id, b["id"])), None)
+                level, why = ("Hợp", f"ghép vào {target}") if target else (
+                    "Tạm", "chưa ghép vào món nào đang gợi ý")
+            if item_id in selling:
+                swap = selling[item_id]
+                if level == "Hợp" and not self.is_boots(item_id):
+                    level = "Tạm"
+                if swap["to"]:
+                    why = f"nên đổi sang {swap['to_name']}"
+            out.append({"id": item_id, "name": self.items[item_id]["name"], "level": level, "why": why,
+                        "sell": item_id in selling})
+        return out
+
+    def builds_into(self, part, item_id):
+        parts = self.items[item_id].get("from", [])
+        return part in parts or any(self.builds_into(part, p) for p in parts if p in self.items)
+
+    def sells(self, champion, style, owned, finished, picked, scores, clash, team, boots=None, no_boots=False,
+              late=False, gold=None):
+        """Món nên bán: đồ khởi đầu, món mua nhầm, món hết tác dụng, và giày khi cuối trận đã đủ đồ."""
         out, full = [], len(owned) >= FULL_SLOTS
         for item_id in owned:
             if self.is_starter(item_id):
@@ -382,32 +489,55 @@ class ItemAdvisor:
                             "reason": "đồ khởi đầu, nhường ô cho món lớn"})
         spare = [i for i in sorted(scores, key=lambda i: -scores[i][0])
                  if i not in finished and i not in picked]  # món sắp mua thì không cần bán gì để đổi
-        if no_boots and boots:
-            alt = next((i for i in spare if not clash(i, finished + picked)), None)
-            if alt:
-                out.append({"id": boots, "name": self.items[boots]["name"], "to": alt,
-                            "to_name": self.items[alt]["name"], "now": full or len(finished) >= FULL_SLOTS - 1,
-                            "gain": self.items[boots]["gold"]["sell"],
-                            "reason": f"không lên giày ở ARAM, đổi sang {self.items[alt]['name']}"})
+        used = set()
+
+        def swap(old, others, now, reason):
+            """Thêm lời khuyên đổi món old lấy món còn trống tốt nhất."""
+            new = next((i for i in spare if i not in used and not clash(i, others)), None)
+            if new is None:
+                return
+            used.add(new)
+            gain = self.items[old]["gold"]["sell"]
+            cost = self.items[new]["gold"]["total"]
+            out.append({"id": old, "name": self.items[old]["name"], "to": new, "to_name": self.items[new]["name"],
+                        "now": now and (gold is None or not late or gold + gain >= cost), "gain": gain,
+                        "short": max(0, cost - gain - gold) if gold is not None and now else 0,
+                        "reason": reason(new)})
+
+        wrong = [i for i in finished if self.value(i, style, scores)[0] <= WRONG_VALUE]
+        for old in wrong[:2]:
+            swap(old, [i for i in finished if i != old] + picked, full,
+                 lambda new, old=old: self.value(old, style, scores)[1])
+        if boots and (no_boots or late and len(finished) >= LATE_ITEMS and not self.needs_boots(boots, team)):
+            enough = len(finished) >= FULL_SLOTS - 1
+            swap(boots, finished + picked, enough or no_boots and full, lambda new: (
+                f"không lên giày ở ARAM, đổi sang {self.items[new]['name']}" if no_boots else
+                "cuối trận, đủ 5 món lớn rồi thì món thứ 6 mạnh hơn giày; đổi lại bạn chạy chậm hơn"))
         if not team or len(finished) < 3:
             return out
-        swaps = []
+        swaps, margin = [], LATE_MARGIN if late else SWAP_MARGIN
         for old in finished:
-            value, why = scores.get(old, (45, ["không nằm trong bộ đồ thường dùng"]))
-            rest = [i for i in finished if i != old]
-            new = next((i for i in spare if not clash(i, rest + picked)), None)
-            if new and scores[new][0] - value >= SWAP_MARGIN:
-                swaps.append((scores[new][0] - value, old, new, why))
-        used = set()
-        ready = len(finished) >= FULL_SLOTS - 1 and full
-        for _, old, new, why in sorted(swaps, reverse=True):
-            if new in used:
+            if old in wrong:
                 continue
-            used.add(new)
-            out.append({"id": old, "name": self.items[old]["name"], "to": new,
-                        "to_name": self.items[new]["name"], "now": ready,
-                        "gain": self.items[old]["gold"]["sell"],
-                        "reason": f"{why[0]}; {scores[new][1][0]}"})
-            if len(used) == 2:
-                break
+            value, why = self.value(old, style, scores)
+            rest = [i for i in finished if i != old]
+            new = next((i for i in spare if i not in used and not clash(i, rest + picked)), None)
+            if new and scores[new][0] - value >= margin:
+                swaps.append((scores[new][0] - value, old, why))
+        ready = full and len(finished) >= (LATE_ITEMS if late else FULL_SLOTS - 1)
+        for _, old, why in sorted(swaps, reverse=True)[:max(0, 2 - len(used))]:
+            before = scores.get(old, (UNUSUAL_VALUE,))[0]
+            rest = [i for i in finished if i != old] + picked
+            new = next((i for i in spare if i not in used and not clash(i, rest)), None)
+            if new and scores[new][0] - before >= margin:
+                swap(old, rest, ready, lambda new, why=why: f"{why}; {scores[new][1][0]}")
+        out.sort(key=lambda s: not s["now"])  # việc làm được ngay đứng trước
         return out
+
+    def needs_boots(self, boots, team):
+        """Giày Thủy Ngân, Giày Thép Gai đang khắc đúng đội địch thì giữ tới cuối."""
+        if not team:
+            return False
+        needs = team["needs"]
+        return (boots == MERCURY and max(needs["cc"], needs["magic"]) >= .8
+                or boots == STEELCAPS and needs["physical"] >= .6 and needs["attack"] >= .6)
